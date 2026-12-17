@@ -4,6 +4,7 @@ import {
   SaveSessionPayloadSchema,
   type RawSessionRow,
 } from '@/lib/persistence/sessions';
+import { getServerSearchSessionAsync } from '@/lib/search/session-store';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
@@ -110,7 +111,21 @@ export async function POST(request: Request) {
     );
   }
 
-  const { searchResult, synthesis, fullTextByStudyId, title } = parsed.data;
+  const { searchId, title } = parsed.data;
+  const serverRecord = await getServerSearchSessionAsync(searchId);
+  if (!serverRecord) {
+    return Response.json(
+      {
+        error:
+          'La búsqueda no existe o expiró en el servidor. Ejecuta la búsqueda nuevamente antes de guardar.',
+        code: 'SEARCH_SESSION_NOT_FOUND',
+      },
+      { status: 404 }
+    );
+  }
+
+  const { searchResult, fullTextByStudyId } = serverRecord;
+  const synthesis = serverRecord.latestSynthesis;
   const sessionTitle = buildSessionTitle(
     searchResult.strategy.originalQuestion,
     title

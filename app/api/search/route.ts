@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { executeClinicalSearch } from '@/lib/search';
+import { saveServerSearchSessionAsync } from '@/lib/search/session-store';
+import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
 
 const SearchRequestSchema = z.object({
   question: z
@@ -23,6 +25,21 @@ const SearchRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const clientIp = getClientIp(request);
+  const rate = await checkRateLimitAsync(`search:${clientIp}`, 20, 60_000);
+  if (!rate.allowed) {
+    return Response.json(
+      {
+        error:
+          'Has superado el límite temporal de búsquedas. Espera unos segundos antes de volver a intentarlo.',
+      },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(rate.retryAfterSeconds) },
+      }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -70,12 +87,16 @@ export async function POST(request: Request) {
     return Response.json(
       {
         error:
-          'No se pudo conectar con PubMed ni con Europe PMC en este momento.',
+          'No se pudo conectar con PubMed, Europe PMC ni OpenAlex en este momento.',
         payload,
       },
       { status: 502 }
     );
   }
 
-  return Response.json(payload);
+  const searchId = await saveServerSearchSessionAsync(payload);
+  return Response.json({
+    ...payload,
+    searchId,
+  });
 }

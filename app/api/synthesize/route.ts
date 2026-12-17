@@ -1,45 +1,74 @@
 import { z } from 'zod';
 import {
+  attachSynthesisToServerSearchAsync,
+  getServerSearchSessionAsync,
+} from '@/lib/search/session-store';
+import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
+import { isSupabaseConfigured } from '@/lib/supabase/config';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
+import {
   generateClinicalSynthesis,
   InsufficientEvidenceError,
   SynthesisConfigError,
 } from '@/lib/synthesis';
-import type { NormalizedStudy } from '@/lib/types';
 
-const NormalizedStudyInputSchema = z
+const SynthesizeRequestSchema = z
   .object({
-    id: z.string().min(1),
-    title: z.string().min(1),
-    year: z.number().nullable(),
-    pmid: z.string().nullable(),
-    doi: z.string().nullable(),
-    hasAbstract: z.boolean(),
-    abstract: z.string().nullable(),
-    consultationScope: z.enum([
-      'metadata_only',
-      'abstract_only',
-      'full_text_open',
-    ]),
-    evaluation: z
-      .object({
-        studyDesignLabel: z.string(),
-      })
-      .passthrough(),
+    searchId: z
+      .string()
+      .uuid('Se requiere un identificador válido de búsqueda del servidor.'),
+    studyIds: z.array(z.string().min(1)).max(30).optional(),
   })
-  .passthrough();
-
-const SynthesizeRequestSchema = z.object({
-  question: z
-    .string()
-    .trim()
-    .min(3, 'Se requiere la pregunta clínica para generar la síntesis.'),
-  studies: z
-    .array(NormalizedStudyInputSchema)
-    .min(1, 'Se requiere al menos un estudio recuperado para sintetizar.')
-    .max(30),
-});
+  .strict();
 
 export async function POST(request: Request) {
+  let authenticatedUserId: string | null = null;
+  if (isSupabaseConfigured()) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      authenticatedUserId = user?.id ?? null;
+    } catch {
+      // Sin contexto de cookies en pruebas unitarias directas
+    }
+  }
+
+  if (
+    process.env.REQUIRE_AUTH_FOR_SYNTHESIS === 'true' &&
+    !authenticatedUserId
+  ) {
+    return Response.json(
+      {
+        error:
+          'Debes iniciar sesión para generar síntesis clínicas con Gemini.',
+        code: 'AUTH_REQUIRED_FOR_SYNTHESIS',
+      },
+      { status: 401 }
+    );
+  }
+
+  const clientIp = getClientIp(request);
+  const rateKey = authenticatedUserId
+    ? `synthesize:user:${authenticatedUserId}`
+    : `synthesize:ip:${clientIp}`;
+  const rateLimit = authenticatedUserId ? 15 : 6;
+  const rate = await checkRateLimitAsync(rateKey, rateLimit, 60_000);
+
+  if (!rate.allowed) {
+    return Response.json(
+      {
+        error:
+          'Has alcanzado el límite temporal de solicitudes de síntesis. Espera unos segundos.',
+      },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(rate.retryAfterSeconds) },
+      }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -56,17 +85,50 @@ export async function POST(request: Request) {
       {
         error:
           parsed.error.issues[0]?.message ??
-          'Parámetros inválidos para generar la síntesis.',
+          'Parámetros inválidos: la síntesis solo acepta un searchId emitido por el servidor.',
       },
       { status: 400 }
     );
   }
 
+  const serverRecord = await getServerSearchSessionAsync(parsed.data.searchId);
+  if (!serverRecord) {
+    return Response.json(
+      {
+        error:
+          'La búsqueda indicada no existe o ha expirado en el servidor. Vuelve a ejecutar la búsqueda.',
+        code: 'SEARCH_SESSION_NOT_FOUND',
+      },
+      { status: 404 }
+    );
+  }
+
+  const serverStudies = serverRecord.searchResult.studies;
+  let selectedStudies = serverStudies;
+
+  if (parsed.data.studyIds && parsed.data.studyIds.length > 0) {
+    const requestedSet = new Set(parsed.data.studyIds);
+    const matched = serverStudies.filter((s) => requestedSet.has(s.id));
+    if (matched.length !== requestedSet.size) {
+      return Response.json(
+        {
+          error:
+            'Se detectaron identificadores de estudio ajenos a la búsqueda original del servidor.',
+          code: 'INVALID_STUDY_IDS',
+        },
+        { status: 400 }
+      );
+    }
+    selectedStudies = matched;
+  }
+
   try {
     const synthesis = await generateClinicalSynthesis(
-      parsed.data.question,
-      parsed.data.studies as unknown as NormalizedStudy[]
+      serverRecord.searchResult.strategy.originalQuestion,
+      selectedStudies,
+      serverRecord.fullTextByStudyId
     );
+    await attachSynthesisToServerSearchAsync(parsed.data.searchId, synthesis);
     return Response.json(synthesis);
   } catch (err) {
     if (err instanceof SynthesisConfigError) {

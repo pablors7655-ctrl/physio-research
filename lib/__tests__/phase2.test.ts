@@ -75,7 +75,14 @@ describe('/lib/synthesis guardrails', () => {
     ];
 
     const { eligible, excludedMetadataOnlyCount } =
-      selectEligibleStudiesForSynthesis(studies);
+      selectEligibleStudiesForSynthesis(studies, {
+        'pmid:300': [
+          {
+            heading: 'Results',
+            text: 'Full-text outcome measurements confirmed pain reduction.',
+          },
+        ],
+      });
 
     expect(eligible).toHaveLength(2);
     expect(excludedMetadataOnlyCount).toBe(1);

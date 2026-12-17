@@ -2,15 +2,24 @@ import type {
   ClinicalConcept,
   ClinicalSearchStrategy,
   SearchFilters,
-  StudyTypeFilter,
 } from '@/lib/types';
 import {
   CLINICAL_STOPWORDS,
   PHYSIOTHERAPY_LEXICON,
+  SPANISH_FILLER_STOPWORDS,
 } from '@/lib/search/clinical-lexicon';
+import {
+  applyEuropePmcFilters,
+  applyPubMedFilters,
+  buildQueriesFromConcepts,
+  detectPreservedAcronymsOrProperNames,
+  matchTokenInClinicalLexicon,
+  repairTranslatedConcepts,
+  validateEnglishSearchTerms,
+} from '@/lib/search/query-repair';
 
 export const SEARCH_DISCLAIMER =
-  'Búsqueda exploratoria asistida sobre APIs abiertas (PubMed E-utilities y Europe PMC). No constituye una revisión sistemática formal ni sustituye el cribado manual completo.';
+  'Búsqueda exploratoria asistida sobre APIs abiertas (PubMed E-utilities, Europe PMC y OpenAlex). No constituye una revisión sistemática formal ni sustituye el cribado manual completo.';
 
 export function normalizeText(input: string): string {
   return input
@@ -77,122 +86,18 @@ function detectLanguage(normalizedQuestion: string): 'es' | 'en' | 'mixed' {
   return 'es';
 }
 
-function buildConceptClausePubMed(concept: ClinicalConcept): string {
-  const parts: string[] = [];
-  if (concept.meshTerm) {
-    parts.push(`"${concept.meshTerm}"[MeSH Terms]`);
-  }
-  for (const syn of concept.synonyms.slice(0, 3)) {
-    parts.push(`"${syn}"[Title/Abstract]`);
-  }
-  if (parts.length === 0) {
-    parts.push(`"${concept.englishTerm}"[Title/Abstract]`);
-  }
-  return parts.length === 1 ? parts[0] : `(${parts.join(' OR ')})`;
-}
-
-function buildConceptClauseEuropePmc(
-  concept: ClinicalConcept,
-  index: number
-): string {
-  // Europe PMC resuelve muy rápido cuando hay como máximo una frase exacta entrecomillada
-  // y el resto de conceptos se expresan como tokens booleanos sin comillas.
-  if (index === 0) {
-    return `"${concept.englishTerm}"`;
-  }
-
-  const significantWords = concept.englishTerm
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length >= 3 && !CLINICAL_STOPWORDS.has(w));
-
-  const coreClause =
-    significantWords.length <= 1
-      ? (significantWords[0] ?? concept.englishTerm)
-      : `(${significantWords.slice(0, 2).join(' AND ')})`;
-
-  const singleWordSynonym = concept.synonyms.find(
-    (s) => !s.includes(' ') && s.toLowerCase() !== concept.englishTerm.toLowerCase()
-  );
-
-  if (singleWordSynonym) {
-    return `(${coreClause} OR ${singleWordSynonym})`;
-  }
-
-  return coreClause;
-}
-
-function buildPubMedStudyTypeFilter(studyTypes: StudyTypeFilter[]): string | null {
-  if (studyTypes.length === 0) return null;
-
-  const clauses: string[] = [];
-  for (const type of studyTypes) {
-    if (type === 'systematic_review') {
-      clauses.push(
-        '("Systematic Review"[Publication Type] OR "Meta-Analysis"[Publication Type] OR "systematic review"[Title/Abstract])'
-      );
-    } else if (type === 'clinical_trial') {
-      clauses.push(
-        '("Randomized Controlled Trial"[Publication Type] OR "Clinical Trial"[Publication Type])'
-      );
-    } else if (type === 'guideline') {
-      clauses.push(
-        '("Practice Guideline"[Publication Type] OR "Guideline"[Publication Type])'
-      );
-    }
-  }
-
-  return clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`;
-}
-
 export function applyFiltersToPubMedQuery(
   coreQuery: string,
   filters: SearchFilters
 ): string {
-  const parts = [`(${coreQuery})`];
-
-  const studyFilter = buildPubMedStudyTypeFilter(filters.studyTypes);
-  if (studyFilter) {
-    parts.push(studyFilter);
-  }
-
-  if (filters.yearFrom || filters.yearTo) {
-    const fromYear = filters.yearFrom ?? 1900;
-    const toYear = filters.yearTo ?? new Date().getFullYear();
-    parts.push(
-      `("${fromYear}/01/01"[Date - Publication] : "${toYear}/12/31"[Date - Publication])`
-    );
-  }
-
-  if (filters.openAccessOnly) {
-    parts.push('"free full text"[Filter]');
-  }
-
-  return parts.length === 1 ? coreQuery : parts.join(' AND ');
+  return applyPubMedFilters(coreQuery, filters);
 }
 
 export function applyFiltersToEuropePmcQuery(
   coreQuery: string,
   filters: SearchFilters
 ): string {
-  const parts = [`(${coreQuery})`];
-
-  const studyFilter = buildEuropePmcStudyTypeFilter(filters.studyTypes);
-  if (studyFilter) {
-    parts.push(studyFilter);
-  }
-
-  if (filters.yearFrom || filters.yearTo) {
-    const fromYear = filters.yearFrom ?? 1900;
-    const toYear = filters.yearTo ?? new Date().getFullYear();
-    parts.push(`PUB_YEAR:[${fromYear} TO ${toYear}]`);
-  }
-
-  if (filters.openAccessOnly) {
-    parts.push('OPEN_ACCESS:y');
-  }
-
-  return parts.length === 1 ? coreQuery : parts.join(' AND ');
+  return applyEuropePmcFilters(coreQuery, filters);
 }
 
 export function buildRelaxedEnglishTerms(englishQuery: string): string {
@@ -222,34 +127,10 @@ export function buildRelaxedEnglishTerms(englishQuery: string): string {
 
   return tokens.join(' ');
 }
-function buildEuropePmcStudyTypeFilter(
-  studyTypes: StudyTypeFilter[]
-): string | null {
-  if (studyTypes.length === 0) return null;
-
-  const clauses: string[] = [];
-  for (const type of studyTypes) {
-    if (type === 'systematic_review') {
-      clauses.push(
-        '(PUB_TYPE:"Systematic Review" OR PUB_TYPE:"Meta-Analysis" OR TITLE:"systematic review")'
-      );
-    } else if (type === 'clinical_trial') {
-      clauses.push(
-        '(PUB_TYPE:"Randomized Controlled Trial" OR PUB_TYPE:"Clinical Trial")'
-      );
-    } else if (type === 'guideline') {
-      clauses.push(
-        '(PUB_TYPE:"Practice Guideline" OR PUB_TYPE:"Guideline" OR TITLE:"guideline")'
-      );
-    }
-  }
-
-  return clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`;
-}
 
 /**
  * Convierte la pregunta clínica del usuario en conceptos estructurados (MeSH + sinónimos en inglés)
- * y genera las consultas booleanas adaptadas a PubMed E-utilities y Europe PMC.
+ * y genera las consultas booleanas adaptadas a PubMed E-utilities, Europe PMC y OpenAlex.
  */
 export function buildClinicalSearchStrategy(
   originalQuestion: string,
@@ -288,17 +169,44 @@ export function buildClinicalSearchStrategy(
   }
 
   // Palabras residuales relevantes que no estaban en el diccionario curado:
-  // se preservan como búsqueda libre [Title/Abstract] sin inventar etiquetas MeSH.
+  // primero intentamos tolerancia ortográfica en el léxico y filtramos relleno en español.
   const residualTokens = remainingText
     .trim()
     .split(/\s+/)
-    .filter((token) => token.length >= 3 && !CLINICAL_STOPWORDS.has(token));
+    .filter(
+      (token) =>
+        token.length >= 3 &&
+        !CLINICAL_STOPWORDS.has(token) &&
+        !(detectedLanguage !== 'en' && SPANISH_FILLER_STOPWORDS.has(token))
+    );
 
-  for (const token of Array.from(new Set(residualTokens)).slice(0, 4)) {
+  const preservedTerms = detectPreservedAcronymsOrProperNames(originalQuestion);
+
+  for (const token of Array.from(new Set(residualTokens)).slice(0, 5)) {
+    const fuzzyEntry = matchTokenInClinicalLexicon(token);
+    if (fuzzyEntry) {
+      const dedupKey = `${fuzzyEntry.meshTerm ?? ''}|${fuzzyEntry.englishTerm}`;
+      if (!usedMeshOrEnglish.has(dedupKey)) {
+        usedMeshOrEnglish.add(dedupKey);
+        matchedConcepts.push({
+          originalTerm: token,
+          englishTerm: fuzzyEntry.englishTerm,
+          meshTerm: fuzzyEntry.meshTerm,
+          synonyms: fuzzyEntry.synonyms,
+          role: fuzzyEntry.role,
+        });
+      }
+      continue;
+    }
+
+    const canonicalPreserved = preservedTerms.find(
+      (p) => p.toLowerCase() === token.toLowerCase()
+    );
+
     matchedConcepts.push({
       originalTerm: token,
-      englishTerm: token,
-      synonyms: [token],
+      englishTerm: canonicalPreserved ?? token,
+      synonyms: [canonicalPreserved ?? token],
       role: 'general',
     });
   }
@@ -313,43 +221,46 @@ export function buildClinicalSearchStrategy(
     });
   }
 
-  // Priorizar población/patología primero, luego intervención/comparador/desenlace
+  // Priorizar población/patología primero, luego intervención/comparador/general/desenlace
   const roleOrder: Record<ClinicalConcept['role'], number> = {
     population: 0,
     intervention: 1,
     comparator: 2,
-    outcome: 3,
-    general: 4,
+    general: 3,
+    outcome: 4,
   };
 
-  // Evitar consultas excesivamente restrictivas si hay demasiados conceptos
-  const activeConcepts = [...matchedConcepts]
-    .sort((a, b) => roleOrder[a.role] - roleOrder[b.role])
-    .slice(0, 5);
-
-  const pubmedCoreParts = activeConcepts.map(buildConceptClausePubMed);
-  const europeCoreParts = activeConcepts.map((c, idx) =>
-    buildConceptClauseEuropePmc(c, idx)
+  // Limpiar fugas de español antes de truncar/construir queries
+  const sortedCandidates = [...matchedConcepts].sort(
+    (a, b) => roleOrder[a.role] - roleOrder[b.role]
   );
 
-  const pubmedFilterParts = [pubmedCoreParts.join(' AND ')];
-  const europeFilterParts = [europeCoreParts.join(' AND ')];
+  // Evitar que palabras residuales no traducidas en español contaminen una consulta ya rica en conceptos traducidos
+  const hasMappedPICO =
+    sortedCandidates.filter((c) => c.role !== 'general').length >= 2;
+  const { repairedConcepts, repairActions, droppedSpanishTokens } =
+    repairTranslatedConcepts(
+      hasMappedPICO
+        ? sortedCandidates.filter(
+            (c) =>
+              c.role !== 'general' ||
+              preservedTerms.some(
+                (p) => p.toLowerCase() === c.englishTerm.toLowerCase()
+              )
+          )
+        : sortedCandidates,
+      originalQuestion
+    );
 
-  const pubmedQuery =
-    filters.studyTypes.length > 0 ||
-    filters.yearFrom ||
-    filters.yearTo ||
-    filters.openAccessOnly
-      ? applyFiltersToPubMedQuery(pubmedFilterParts[0], filters)
-      : pubmedFilterParts[0];
+  const activeConcepts = (
+    repairedConcepts.length > 0 ? repairedConcepts : sortedCandidates
+  ).slice(0, 5);
 
-  const europePmcQuery =
-    filters.studyTypes.length > 0 ||
-    filters.yearFrom ||
-    filters.yearTo ||
-    filters.openAccessOnly
-      ? applyFiltersToEuropePmcQuery(europeFilterParts[0], filters)
-      : europeFilterParts[0];
+  const built = buildQueriesFromConcepts(
+    activeConcepts,
+    filters,
+    normalized
+  );
 
   const meshTerms = Array.from(
     new Set(
@@ -363,23 +274,62 @@ export function buildClinicalSearchStrategy(
     new Set(activeConcepts.flatMap((c) => [c.englishTerm, ...c.synonyms]))
   );
 
-  const englishQuery = activeConcepts
-    .map((c) => c.englishTerm)
-    .filter(Boolean)
-    .join(' ');
+  const linguisticValidation = validateEnglishSearchTerms(
+    built.englishQuery,
+    activeConcepts,
+    originalQuestion
+  );
+
+  const hasLeakageOrDropped =
+    linguisticValidation.hasSpanishLeakage || droppedSpanishTokens.length > 0;
 
   return {
     originalQuestion: originalQuestion.trim(),
     correctedOriginal: originalQuestion.trim(),
-    englishQuery,
+    englishQuery: built.englishQuery,
+    openAlexQuery: built.openAlexQuery,
     queryBuilderMode: 'lexicon_fallback',
     relaxedFallbackApplied: false,
+    repairAudit: {
+      translationStatus: linguisticValidation.isValidEnglishQuery
+        ? 'lexicon_fallback_clean'
+        : 'lexicon_fallback_partial',
+      linguisticValidation,
+      repaired: repairActions.length > 0,
+      steps:
+        repairActions.length > 0
+          ? [
+              {
+                step: 1,
+                stage: 'linguistic_precheck',
+                reason:
+                  'Limpieza y normalización lexicográfica previa al envío.',
+                action: repairActions.join(' | '),
+                englishQuery: built.englishQuery,
+                pubmedQuery: built.pubmedQuery,
+                europePmcQuery: built.europePmcQuery,
+                openAlexQuery: built.openAlexQuery,
+              },
+            ]
+          : [],
+      finalConfidence: linguisticValidation.isValidEnglishQuery
+        ? activeConcepts.length >= 2
+          ? 'high'
+          : 'moderate'
+        : 'limited',
+      ...(hasLeakageOrDropped && !linguisticValidation.isValidEnglishQuery
+        ? {
+            limitationNotice:
+              'La traducción automática no estuvo disponible y algunos términos sin equivalencia exacta en el diccionario clínico limitan la exhaustividad de la búsqueda.',
+          }
+        : {}),
+    },
     detectedLanguage,
     concepts: activeConcepts,
     meshTerms,
     englishKeywords,
-    pubmedQuery,
-    europePmcQuery,
+    pubmedQuery: built.pubmedQuery,
+    europePmcQuery: built.europePmcQuery,
     appliedFilters: filters,
     disclaimer: SEARCH_DISCLAIMER,
   };

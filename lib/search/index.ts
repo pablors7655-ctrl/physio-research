@@ -2,14 +2,17 @@ import { normalizeStudies } from '@/lib/retrieval';
 import { deduplicateRecords } from '@/lib/search/deduplicate';
 import { searchEuropePmc } from '@/lib/search/europe-pmc';
 import { prepareClinicalSearchStrategy } from '@/lib/search/gemini-translator';
+import { searchOpenAlex } from '@/lib/search/openalex';
 import { searchPubMed } from '@/lib/search/pubmed';
 import {
-  applyFiltersToEuropePmcQuery,
-  applyFiltersToPubMedQuery,
-  buildRelaxedEnglishTerms,
-} from '@/lib/search/strategy';
+  assessRetrievalQuality,
+  buildControlledRepairStrategy,
+  buildQueriesFromConcepts,
+} from '@/lib/search/query-repair';
+import { rankRetrievedStudies } from '@/lib/search/ranking';
 import type {
   ClinicalSearchStrategy,
+  NormalizedStudy,
   RawRetrievedRecord,
   SearchFilters,
   SearchResponsePayload,
@@ -19,94 +22,78 @@ import type {
 export { buildClinicalSearchStrategy } from '@/lib/search/strategy';
 export { deduplicateRecords } from '@/lib/search/deduplicate';
 export { prepareClinicalSearchStrategy } from '@/lib/search/gemini-translator';
+export { rankRetrievedStudies } from '@/lib/search/ranking';
+export {
+  assessRetrievalQuality,
+  buildControlledRepairStrategy,
+  repairTranslatedConcepts,
+  validateEnglishSearchTerms,
+} from '@/lib/search/query-repair';
 
 const SOURCE_LABELS = {
   pubmed: 'PubMed (NCBI E-utilities)',
   europe_pmc: 'Europe PMC',
+  openalex: 'OpenAlex',
 } as const;
 
-function buildBroadFallbackCore(strategy: ClinicalSearchStrategy): string {
-  if (strategy.concepts.length >= 2) {
-    const primary = strategy.concepts
-      .slice(0, 2)
-      .map((c) => buildRelaxedEnglishTerms(c.englishTerm))
-      .filter(Boolean);
-    if (primary.length >= 2) {
-      return `${primary[0]} ${primary[1]}`;
-    }
-  }
-
-  return buildRelaxedEnglishTerms(
-    strategy.englishQuery ||
-      strategy.englishKeywords.slice(0, 4).join(' ') ||
-      strategy.originalQuestion
-  );
+interface ParallelFetchResult {
+  rawRecords: RawRetrievedRecord[];
+  sourceAudits: SourceAuditEntry[];
 }
 
-export async function executeClinicalSearch(
-  question: string,
+async function fetchSourcesInParallel(
+  pubmedQuery: string,
+  europePmcQuery: string,
+  openAlexQuery: string,
   filters: SearchFilters,
-  maxPerSource = 15
-): Promise<SearchResponsePayload> {
-  const strategy = await prepareClinicalSearchStrategy(question, filters);
-  const executedAt = new Date().toISOString();
-
+  maxPerSource: number,
+  options?: {
+    usedRepairFallback?: boolean;
+    strictPubmedQuery?: string;
+    strictEuropeQuery?: string;
+  }
+): Promise<ParallelFetchResult> {
   const pubmedStart = Date.now();
   const europeStart = Date.now();
+  const openAlexStart = Date.now();
 
-  const [pubmedSettled, europeSettled] = await Promise.allSettled([
-    searchPubMed(strategy.pubmedQuery, maxPerSource).then((res) => ({
-      res,
-      durationMs: Date.now() - pubmedStart,
-    })),
-    searchEuropePmc(strategy.europePmcQuery, Math.min(maxPerSource, 10)).then(
-      (res) => ({
+  const [pubmedSettled, europeSettled, openAlexSettled] =
+    await Promise.allSettled([
+      searchPubMed(pubmedQuery, maxPerSource).then((res) => ({
         res,
-        durationMs: Date.now() - europeStart,
-      })
-    ),
-  ]);
+        durationMs: Date.now() - pubmedStart,
+      })),
+      searchEuropePmc(europePmcQuery, Math.min(maxPerSource, 10)).then(
+        (res) => ({
+          res,
+          durationMs: Date.now() - europeStart,
+        })
+      ),
+      searchOpenAlex(openAlexQuery, filters, Math.min(maxPerSource, 10)).then(
+        (res) => ({
+          res,
+          durationMs: Date.now() - openAlexStart,
+        })
+      ),
+    ]);
 
   const rawRecords: RawRetrievedRecord[] = [];
   const sourceAudits: SourceAuditEntry[] = [];
 
-  const broadCore = buildBroadFallbackCore(strategy);
-
-  // --- PubMed (con relajación automática si devuelve 0 resultados) ---
   if (pubmedSettled.status === 'fulfilled') {
-    let { res, durationMs } = pubmedSettled.value;
-    let queryExecuted = strategy.pubmedQuery;
-    let usedRelaxedFallback = false;
-    let strictQueryZeroHits: string | undefined;
-
-    if (res.totalFound === 0 && broadCore) {
-      const relaxedPubmed = applyFiltersToPubMedQuery(broadCore, filters);
-      if (relaxedPubmed !== strategy.pubmedQuery) {
-        try {
-          const retryStart = Date.now();
-          const retryRes = await searchPubMed(relaxedPubmed, maxPerSource);
-          durationMs += Date.now() - retryStart;
-          res = retryRes;
-          strictQueryZeroHits = strategy.pubmedQuery;
-          queryExecuted = relaxedPubmed;
-          usedRelaxedFallback = true;
-          strategy.relaxedFallbackApplied = true;
-          strategy.pubmedRelaxedQuery = relaxedPubmed;
-        } catch {
-          // Si falla la relajación, conservamos el resultado original vacío
-        }
-      }
-    }
-
+    const { res, durationMs } = pubmedSettled.value;
     rawRecords.push(...res.records);
     sourceAudits.push({
       source: 'pubmed',
       sourceLabel: SOURCE_LABELS.pubmed,
       status: 'success',
-      queryExecuted,
+      queryExecuted: pubmedQuery,
       translatedQuery: res.translatedQuery,
-      ...(usedRelaxedFallback
-        ? { usedRelaxedFallback, strictQueryZeroHits }
+      ...(options?.usedRepairFallback
+        ? {
+            usedRelaxedFallback: true,
+            strictQueryZeroHits: options.strictPubmedQuery,
+          }
         : {}),
       totalFound: res.totalFound,
       fetchedCount: res.records.length,
@@ -117,7 +104,7 @@ export async function executeClinicalSearch(
       source: 'pubmed',
       sourceLabel: SOURCE_LABELS.pubmed,
       status: 'error',
-      queryExecuted: strategy.pubmedQuery,
+      queryExecuted: pubmedQuery,
       totalFound: 0,
       fetchedCount: 0,
       durationMs: Date.now() - pubmedStart,
@@ -128,43 +115,19 @@ export async function executeClinicalSearch(
     });
   }
 
-  // --- Europe PMC (con relajación automática si devuelve 0 resultados) ---
   if (europeSettled.status === 'fulfilled') {
-    let { res, durationMs } = europeSettled.value;
-    let queryExecuted = strategy.europePmcQuery;
-    let usedRelaxedFallback = false;
-    let strictQueryZeroHits: string | undefined;
-
-    if (res.totalFound === 0 && broadCore) {
-      const relaxedEurope = applyFiltersToEuropePmcQuery(broadCore, filters);
-      if (relaxedEurope !== strategy.europePmcQuery) {
-        try {
-          const retryStart = Date.now();
-          const retryRes = await searchEuropePmc(
-            relaxedEurope,
-            Math.min(maxPerSource, 10)
-          );
-          durationMs += Date.now() - retryStart;
-          res = retryRes;
-          strictQueryZeroHits = strategy.europePmcQuery;
-          queryExecuted = relaxedEurope;
-          usedRelaxedFallback = true;
-          strategy.relaxedFallbackApplied = true;
-          strategy.europePmcRelaxedQuery = relaxedEurope;
-        } catch {
-          // Si falla la relajación, conservamos el resultado original vacío
-        }
-      }
-    }
-
+    const { res, durationMs } = europeSettled.value;
     rawRecords.push(...res.records);
     sourceAudits.push({
       source: 'europe_pmc',
       sourceLabel: SOURCE_LABELS.europe_pmc,
       status: 'success',
-      queryExecuted,
-      ...(usedRelaxedFallback
-        ? { usedRelaxedFallback, strictQueryZeroHits }
+      queryExecuted: europePmcQuery,
+      ...(options?.usedRepairFallback
+        ? {
+            usedRelaxedFallback: true,
+            strictQueryZeroHits: options.strictEuropeQuery,
+          }
         : {}),
       totalFound: res.totalFound,
       fetchedCount: res.records.length,
@@ -175,7 +138,7 @@ export async function executeClinicalSearch(
       source: 'europe_pmc',
       sourceLabel: SOURCE_LABELS.europe_pmc,
       status: 'error',
-      queryExecuted: strategy.europePmcQuery,
+      queryExecuted: europePmcQuery,
       totalFound: 0,
       fetchedCount: 0,
       durationMs: Date.now() - europeStart,
@@ -186,16 +149,221 @@ export async function executeClinicalSearch(
     });
   }
 
+  if (openAlexSettled.status === 'fulfilled') {
+    const { res, durationMs } = openAlexSettled.value;
+    rawRecords.push(...res.records);
+    sourceAudits.push({
+      source: 'openalex',
+      sourceLabel: SOURCE_LABELS.openalex,
+      status: 'success',
+      queryExecuted: openAlexQuery,
+      totalFound: res.totalFound,
+      fetchedCount: res.records.length,
+      durationMs,
+    });
+  } else {
+    sourceAudits.push({
+      source: 'openalex',
+      sourceLabel: SOURCE_LABELS.openalex,
+      status: 'error',
+      queryExecuted: openAlexQuery,
+      totalFound: 0,
+      fetchedCount: 0,
+      durationMs: Date.now() - openAlexStart,
+      errorMessage:
+        openAlexSettled.reason instanceof Error
+          ? openAlexSettled.reason.message
+          : 'Error al consultar OpenAlex',
+    });
+  }
+
+  return { rawRecords, sourceAudits };
+}
+
+function finalizeStudies(
+  rawRecords: RawRetrievedRecord[],
+  filters: SearchFilters,
+  strategy: ClinicalSearchStrategy
+) {
   const { records: mergedRecords, audit: deduplicationAudit } =
     deduplicateRecords(rawRecords);
-
   let studies = normalizeStudies(mergedRecords);
 
-  // Garantiza coherencia estricta del filtro "Solo acceso abierto"
   if (filters.openAccessOnly) {
     studies = studies.filter(
       (s) => s.openAccess.isOpenAccess || s.openAccess.pmcOpenAccess
     );
+  }
+
+  studies = rankRetrievedStudies(studies, strategy);
+  return { studies, deduplicationAudit };
+}
+
+function countHighQualityStudies(studies: NormalizedStudy[]): number {
+  return studies.slice(0, 10).filter((s) =>
+    s.evaluation.studyDesign === 'clinical_guideline' ||
+    s.evaluation.studyDesign === 'systematic_review' ||
+    s.evaluation.studyDesign === 'randomized_controlled_trial'
+  ).length;
+}
+
+export async function executeClinicalSearch(
+  question: string,
+  filters: SearchFilters,
+  maxPerSource = 15
+): Promise<SearchResponsePayload> {
+  const strategy = await prepareClinicalSearchStrategy(question, filters);
+  const executedAt = new Date().toISOString();
+
+  const openAlexQuery =
+    strategy.openAlexQuery?.trim() ||
+    buildQueriesFromConcepts(strategy.concepts, filters, strategy.originalQuestion)
+      .openAlexQuery ||
+    strategy.originalQuestion;
+  strategy.openAlexQuery = openAlexQuery;
+
+  // Paso 8: Búsqueda inicial en paralelo
+  const initialFetch = await fetchSourcesInParallel(
+    strategy.pubmedQuery,
+    strategy.europePmcQuery,
+    openAlexQuery,
+    filters,
+    maxPerSource
+  );
+
+  let rawRecords = [...initialFetch.rawRecords];
+  let sourceAudits = [...initialFetch.sourceAudits];
+
+  let { studies, deduplicationAudit } = finalizeStudies(
+    rawRecords,
+    filters,
+    strategy
+  );
+
+  // Paso 9: Evaluación de suficiencia y pertinencia post-recuperación
+  const initialAssessment = assessRetrievalQuality(
+    studies,
+    strategy,
+    sourceAudits
+  );
+
+  if (!strategy.repairAudit) {
+    strategy.repairAudit = {
+      translationStatus:
+        strategy.queryBuilderMode === 'gemini_clinical_translator'
+          ? 'gemini_success'
+          : 'lexicon_fallback_clean',
+      linguisticValidation: {
+        isValidEnglishQuery: true,
+        hasSpanishLeakage: false,
+        flaggedSpanishTokens: [],
+        preservedAcronymsOrProperNames: [],
+        warnings: [],
+      },
+      repaired: false,
+      steps: [],
+      finalConfidence: 'moderate',
+    };
+  }
+
+  // Paso 10–12: Reparación progresiva y controlada conservando especificidad PICO
+  if (initialAssessment.needsRepair && strategy.concepts.length > 0) {
+    const stepNum = strategy.repairAudit.steps.length + 1;
+    const repair = buildControlledRepairStrategy(
+      strategy,
+      filters,
+      initialAssessment.reason ?? 'Recuperación inicial insuficiente o con baja pertinencia.',
+      stepNum
+    );
+
+    const isDifferentQuery =
+      repair.pubmedQuery !== strategy.pubmedQuery ||
+      repair.europePmcQuery !== strategy.europePmcQuery;
+
+    if (isDifferentQuery) {
+      const strictPubmedQuery = strategy.pubmedQuery;
+      const strictEuropeQuery = strategy.europePmcQuery;
+
+      const repairedFetch = await fetchSourcesInParallel(
+        repair.pubmedQuery,
+        repair.europePmcQuery,
+        repair.openAlexQuery || openAlexQuery,
+        filters,
+        maxPerSource,
+        {
+          usedRepairFallback: true,
+          strictPubmedQuery,
+          strictEuropeQuery,
+        }
+      );
+
+      const repairedFinalized = finalizeStudies(
+        repairedFetch.rawRecords,
+        filters,
+        strategy
+      );
+      const repairedAssessment = assessRetrievalQuality(
+        repairedFinalized.studies,
+        strategy,
+        repairedFetch.sourceAudits
+      );
+
+      repair.step.hitsBefore = studies.length;
+      repair.step.hitsAfter = repairedFinalized.studies.length;
+
+      const improvedRelevance =
+        repairedAssessment.top5RelevantRatio > initialAssessment.top5RelevantRatio ||
+        (repairedAssessment.top5RelevantRatio === initialAssessment.top5RelevantRatio &&
+          (repairedFinalized.studies.length > studies.length ||
+            countHighQualityStudies(repairedFinalized.studies) >=
+              countHighQualityStudies(studies)));
+
+      if (improvedRelevance || studies.length === 0) {
+        // Si la búsqueda inicial tenía resultados relevantes puntuales y queremos no perderlos
+        // salvo cuando la inicial era ruido (>5000 hits con <40% relevancia)
+        const shouldMergeInitial =
+          studies.length > 0 && initialAssessment.top5RelevantRatio >= 0.4;
+
+        if (shouldMergeInitial) {
+          rawRecords = [...initialFetch.rawRecords, ...repairedFetch.rawRecords];
+          const merged = finalizeStudies(rawRecords, filters, strategy);
+          studies = merged.studies;
+          deduplicationAudit = merged.deduplicationAudit;
+        } else {
+          studies = repairedFinalized.studies;
+          deduplicationAudit = repairedFinalized.deduplicationAudit;
+        }
+
+        sourceAudits = repairedFetch.sourceAudits;
+        strategy.relaxedFallbackApplied = true;
+        strategy.pubmedRelaxedQuery = repair.pubmedQuery;
+        strategy.europePmcRelaxedQuery = repair.europePmcQuery;
+        strategy.repairAudit.repaired = true;
+        strategy.repairAudit.steps.push(repair.step);
+      } else {
+        // Registrar intento de reparación aunque se conservaran los resultados iniciales
+        strategy.repairAudit.steps.push({
+          ...repair.step,
+          action: `${repair.step.action} (Se conservaron los resultados iniciales al no mejorar la pertinencia Top-5).`,
+        });
+      }
+    }
+  }
+
+  const finalAssessment = assessRetrievalQuality(studies, strategy, sourceAudits);
+  if (
+    finalAssessment.overBroadRisk ||
+    !strategy.repairAudit.linguisticValidation.isValidEnglishQuery
+  ) {
+    strategy.repairAudit.finalConfidence = 'limited';
+    if (!strategy.repairAudit.limitationNotice) {
+      strategy.repairAudit.limitationNotice =
+        'La recuperación automática presenta baja especificidad léxica o términos sin equivalencia exacta; revisa los estudios manualmente antes de extraer conclusiones.';
+    }
+  } else if (finalAssessment.top5RelevantRatio >= 0.8) {
+    strategy.repairAudit.finalConfidence = 'high';
+  } else {
+    strategy.repairAudit.finalConfidence = 'moderate';
   }
 
   return {

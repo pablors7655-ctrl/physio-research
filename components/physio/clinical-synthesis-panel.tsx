@@ -50,6 +50,11 @@ function getRelationshipBadge(rel: EvidenceRelationship) {
         label: 'Contradictorio',
         className: 'border-rose-200 bg-rose-50 text-rose-800',
       };
+    case 'insufficient_evidence':
+      return {
+        label: 'Evidencia insuficiente',
+        className: 'border-amber-200 bg-amber-50 text-amber-800',
+      };
   }
 }
 

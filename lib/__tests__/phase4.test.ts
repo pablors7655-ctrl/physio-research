@@ -122,6 +122,8 @@ describe('Fase 4 — Persistencia y Exportación', () => {
             removedInvalidStudyIds: 0,
             correctedSourceLocations: 0,
             normalizedRelationships: 0,
+            removedOutOfRangeCitations: 0,
+            removedFabricatedIdentifiers: 0,
           },
         },
       },

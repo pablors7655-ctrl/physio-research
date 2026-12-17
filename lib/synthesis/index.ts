@@ -9,12 +9,11 @@ import {
   SYNTHESIS_SYSTEM_PROMPT,
 } from '@/lib/synthesis/prompt';
 import {
-  type GeminiSynthesisOutput,
   GeminiSynthesisOutputSchema,
   type StudyCitationRef,
   type SynthesisResponsePayload,
 } from '@/lib/synthesis/schema';
-import type { NormalizedStudy } from '@/lib/types';
+import type { FullTextSection, NormalizedStudy } from '@/lib/types';
 
 export type {
   ClinicalSynthesisBlocks,
@@ -49,7 +48,8 @@ const MAX_STUDIES_FOR_SYNTHESIS = 15;
 
 export async function generateClinicalSynthesis(
   question: string,
-  studies: NormalizedStudy[]
+  studies: NormalizedStudy[],
+  fullTextByStudyId: Record<string, FullTextSection[]> = {}
 ): Promise<SynthesisResponsePayload> {
   const apiKey =
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY;
@@ -60,8 +60,8 @@ export async function generateClinicalSynthesis(
     );
   }
 
-  const { eligible, excludedMetadataOnlyCount } =
-    selectEligibleStudiesForSynthesis(studies);
+  const { eligible, excludedMetadataOnlyCount, excludedProtocolsCount } =
+    selectEligibleStudiesForSynthesis(studies, fullTextByStudyId);
 
   if (eligible.length === 0) {
     throw new InsufficientEvidenceError(
@@ -79,7 +79,8 @@ export async function generateClinicalSynthesis(
   const userPrompt = buildSynthesisUserPrompt(question, boundedEligible);
 
   let usedModel = candidateModels[0];
-  let rawOutput: GeminiSynthesisOutput | null = null;
+  let sanitizedResult: ReturnType<typeof validateAndSanitizeSynthesis> | null =
+    null;
   let lastError: unknown = null;
 
   for (const modelId of candidateModels) {
@@ -95,30 +96,33 @@ export async function generateClinicalSynthesis(
         system: SYNTHESIS_SYSTEM_PROMPT,
         prompt: userPrompt,
       });
-      usedModel = modelId;
-      rawOutput = result.output;
-      break;
+      const validated = validateAndSanitizeSynthesis(
+        result.output,
+        boundedEligible
+      );
+      if (validated.sanitized.claims.length > 0) {
+        usedModel = modelId;
+        sanitizedResult = validated;
+        break;
+      }
+      lastError = new InsufficientEvidenceError(
+        'La síntesis generada no pudo vincular ninguna afirmación a los estudios recuperados y fue bloqueada por el control anti-alucinación.'
+      );
     } catch (err) {
       lastError = err;
     }
   }
 
-  if (!rawOutput) {
+  if (!sanitizedResult) {
+    if (lastError instanceof InsufficientEvidenceError) {
+      throw lastError;
+    }
     throw lastError instanceof Error
       ? lastError
       : new Error('No se pudo obtener respuesta estructurada de Gemini.');
   }
 
-  const { sanitized, audit } = validateAndSanitizeSynthesis(
-    rawOutput,
-    boundedEligible
-  );
-
-  if (sanitized.claims.length === 0) {
-    throw new InsufficientEvidenceError(
-      'La síntesis generada no pudo vincular ninguna afirmación a los estudios recuperados y fue bloqueada por el control anti-alucinación.'
-    );
-  }
+  const { sanitized, audit } = sanitizedResult;
 
   const studyCitations: StudyCitationRef[] = boundedEligible.map(
     ({ citationNumber, study, consultationScope }) => ({
@@ -148,6 +152,7 @@ export async function generateClinicalSynthesis(
       generatedAt: new Date().toISOString(),
       studiesAnalyzedCount: boundedEligible.length,
       studiesExcludedMetadataOnlyCount: excludedMetadataOnlyCount,
+      excludedProtocolsCount,
       abstractOnlyCount,
       fullTextCount,
       guardrailAudit: audit,

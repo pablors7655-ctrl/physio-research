@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
+import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { getSupabaseConfig } from '@/lib/supabase/config';
 
@@ -26,6 +27,26 @@ export async function createSupabaseServerClient() {
           // En Server Components de solo lectura, proxy.ts gestiona la actualización de cookies.
         }
       },
+    },
+  });
+}
+
+/**
+ * Cliente privilegiado solo para servidor (nunca exponer al navegador).
+ * Devuelve null si SUPABASE_SERVICE_ROLE_KEY no está configurada.
+ */
+export function createSupabaseAdminClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!url || !serviceRoleKey) {
+    return null;
+  }
+
+  return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
     },
   });
 }

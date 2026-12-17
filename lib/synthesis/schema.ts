@@ -4,6 +4,7 @@ export const EvidenceRelationshipSchema = z.enum([
   'direct_support',
   'partial_support',
   'contradictory',
+  'insufficient_evidence',
 ]);
 
 export const SourceLocationSchema = z.enum([
@@ -34,7 +35,7 @@ export const TraceableClaimSchema = z.object({
       'Lista exacta de study_id de los estudios proporcionados que contradicen o matizan en contra la afirmación. Vacío si no aplica.'
     ),
   evidence_relationship: EvidenceRelationshipSchema.describe(
-    'Relación global de la evidencia con la afirmación: direct_support, partial_support o contradictory.'
+    'Relación global de la evidencia con la afirmación: direct_support, partial_support, contradictory o insufficient_evidence.'
   ),
   source_location: SourceLocationSchema.describe(
     'Origen exacto del dato en los estudios citados: abstract, full_text o abstract_and_full_text.'
@@ -114,6 +115,8 @@ export interface SynthesisGuardrailAudit {
   removedInvalidStudyIds: number;
   correctedSourceLocations: number;
   normalizedRelationships: number;
+  removedOutOfRangeCitations: number;
+  removedFabricatedIdentifiers: number;
 }
 
 export interface SynthesisResponsePayload {
@@ -125,6 +128,7 @@ export interface SynthesisResponsePayload {
     generatedAt: string;
     studiesAnalyzedCount: number;
     studiesExcludedMetadataOnlyCount: number;
+    excludedProtocolsCount?: number;
     abstractOnlyCount: number;
     fullTextCount: number;
     guardrailAudit: SynthesisGuardrailAudit;

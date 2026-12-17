@@ -53,6 +53,7 @@ export function normalizeStudy(record: MergedRawRecord): NormalizedStudy {
     record.pubmedUrl ??
     record.europePmcUrl ??
     record.doiUrl ??
+    record.openAlexUrl ??
     'https://pubmed.ncbi.nlm.nih.gov/';
 
   const evaluation = evaluateStudyMetadata({
@@ -74,6 +75,8 @@ export function normalizeStudy(record: MergedRawRecord): NormalizedStudy {
     pubmedUrl: record.pubmedUrl,
     europePmcUrl: record.europePmcUrl,
     doiUrl: record.doiUrl,
+    openAlexUrl: record.openAlexUrl,
+    citedByCount: record.citedByCount,
     sources: record.sources,
     publicationTypes: record.publicationTypes,
     meshTerms: record.meshTerms,

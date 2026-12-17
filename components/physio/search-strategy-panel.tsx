@@ -60,6 +60,7 @@ export function SearchStrategyPanel({
 
   const pubmedAudit = audit.sources.find((s) => s.source === 'pubmed');
   const europeAudit = audit.sources.find((s) => s.source === 'europe_pmc');
+  const openAlexAudit = audit.sources.find((s) => s.source === 'openalex');
 
   return (
     <Card className="border border-slate-200/90 bg-white shadow-xs">
@@ -127,9 +128,63 @@ export function SearchStrategyPanel({
 
           {strategy.relaxedFallbackApplied && (
             <div className="mt-1 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] text-sky-900">
-              Búsqueda ampliada automáticamente: la consulta booleana estricta
-              devolvió 0 resultados en al menos una fuente y se aplicó una
-              búsqueda por términos clave más amplia.
+              Reparación controlada aplicada: se reajustó la consulta
+              conservando la especificidad clínica (población/intervención) para
+              mejorar cobertura o pertinencia.
+            </div>
+          )}
+
+          {strategy.translationFailureReason && (
+            <div className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+              <span className="font-semibold">Fallback traductor IA: </span>
+              {strategy.translationFailureReason}
+            </div>
+          )}
+
+          {strategy.repairAudit?.linguisticValidation.hasSpanishLeakage && (
+            <div className="mt-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] text-rose-900">
+              <span className="font-semibold">
+                Alerta lingüística (términos sin traducir):{' '}
+              </span>
+              {strategy.repairAudit.linguisticValidation.flaggedSpanishTokens.join(
+                ', '
+              )}
+            </div>
+          )}
+
+          {strategy.repairAudit &&
+            strategy.repairAudit.linguisticValidation
+              .preservedAcronymsOrProperNames.length > 0 && (
+              <div className="text-[10px] text-slate-600">
+                <span className="font-semibold">
+                  Acrónimos/epónimos preservados:{' '}
+                </span>
+                {strategy.repairAudit.linguisticValidation.preservedAcronymsOrProperNames.join(
+                  ', '
+                )}
+              </div>
+            )}
+
+          {strategy.repairAudit?.limitationNotice && (
+            <div className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+              <span className="font-semibold">Limitación detectada: </span>
+              {strategy.repairAudit.limitationNotice}
+            </div>
+          )}
+
+          {strategy.repairAudit && strategy.repairAudit.steps.length > 0 && (
+            <div className="mt-1 flex flex-col gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 text-[10px] text-slate-700">
+              <span className="font-semibold text-slate-800">
+                Auditoría de reparación ({strategy.repairAudit.steps.length}):
+              </span>
+              {strategy.repairAudit.steps.map((s) => (
+                <div key={`${s.step}-${s.stage}`} className="leading-snug">
+                  <strong>Paso {s.step}:</strong> {s.reason} → {s.action}
+                  {s.hitsBefore !== undefined && s.hitsAfter !== undefined
+                    ? ` (${s.hitsBefore} → ${s.hitsAfter} estudios)`
+                    : ''}
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -267,6 +322,22 @@ export function SearchStrategyPanel({
                 {audit.deduplication.matchedByPmid}
               </strong>
             </div>
+            {(audit.deduplication.matchedByPmcid ?? 0) > 0 && (
+              <div>
+                <span className="text-slate-500">Duplicados (PMCID):</span>{' '}
+                <strong className="text-slate-900">
+                  {audit.deduplication.matchedByPmcid}
+                </strong>
+              </div>
+            )}
+            {(audit.deduplication.matchedByTitleYear ?? 0) > 0 && (
+              <div>
+                <span className="text-slate-500">Duplicados (Título/Año):</span>{' '}
+                <strong className="text-slate-900">
+                  {audit.deduplication.matchedByTitleYear}
+                </strong>
+              </div>
+            )}
           </div>
         </div>
 
@@ -344,6 +415,17 @@ export function SearchStrategyPanel({
                 </p>
                 <pre className="overflow-x-auto rounded-md bg-slate-100 p-2 font-mono text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap break-words">
                   {europeAudit.strictQueryZeroHits}
+                </pre>
+              </div>
+            )}
+
+            {(openAlexAudit?.queryExecuted || strategy.openAlexQuery) && (
+              <div>
+                <p className="mb-1 text-[11px] font-medium text-slate-700">
+                  OpenAlex (enviada):
+                </p>
+                <pre className="overflow-x-auto rounded-md bg-slate-900 p-2.5 font-mono text-[11px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
+                  {openAlexAudit?.queryExecuted ?? strategy.openAlexQuery}
                 </pre>
               </div>
             )}

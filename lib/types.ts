@@ -1,4 +1,4 @@
-export type ScientificSource = 'pubmed' | 'europe_pmc';
+export type ScientificSource = 'pubmed' | 'europe_pmc' | 'openalex';
 
 export type StudyTypeFilter =
   | 'systematic_review'
@@ -27,14 +27,55 @@ export interface ClinicalConcept {
   role: ClinicalConceptRole;
 }
 
+export type TranslationStatus =
+  | 'gemini_success'
+  | 'gemini_repaired'
+  | 'lexicon_fallback_clean'
+  | 'lexicon_fallback_partial';
+
+export interface LinguisticValidationResult {
+  isValidEnglishQuery: boolean;
+  hasSpanishLeakage: boolean;
+  flaggedSpanishTokens: string[];
+  preservedAcronymsOrProperNames: string[];
+  warnings: string[];
+}
+
+export interface SearchRepairStep {
+  step: number;
+  stage: 'linguistic_precheck' | 'source_zero_hits' | 'low_top5_relevance';
+  reason: string;
+  action: string;
+  englishQuery: string;
+  pubmedQuery?: string;
+  europePmcQuery?: string;
+  openAlexQuery?: string;
+  hitsBefore?: number;
+  hitsAfter?: number;
+}
+
+export interface SearchRepairAudit {
+  translationStatus: TranslationStatus;
+  translationFailureReason?: string;
+  translatorModel?: string;
+  linguisticValidation: LinguisticValidationResult;
+  repaired: boolean;
+  steps: SearchRepairStep[];
+  finalConfidence: 'high' | 'moderate' | 'limited';
+  limitationNotice?: string;
+}
+
 export interface ClinicalSearchStrategy {
   originalQuestion: string;
   correctedOriginal?: string;
   englishQuery?: string;
   queryBuilderMode?: 'gemini_clinical_translator' | 'lexicon_fallback';
+  translationFailureReason?: string;
   relaxedFallbackApplied?: boolean;
   pubmedRelaxedQuery?: string;
   europePmcRelaxedQuery?: string;
+  openAlexQuery?: string;
+  repairAudit?: SearchRepairAudit;
   detectedLanguage: 'es' | 'en' | 'mixed';
   concepts: ClinicalConcept[];
   meshTerms: string[];
@@ -65,6 +106,8 @@ export interface DeduplicationAudit {
   duplicatesRemoved: number;
   matchedByDoi: number;
   matchedByPmid: number;
+  matchedByPmcid?: number;
+  matchedByTitleYear?: number;
 }
 
 export interface SearchAudit {
@@ -176,6 +219,8 @@ export interface RawRetrievedRecord {
   pmcOpenAccess: boolean;
   openAccessUrl: string | null;
   license: string | null;
+  openAlexUrl?: string | null;
+  citedByCount?: number | null;
 }
 
 export interface NormalizedStudy {
@@ -191,6 +236,8 @@ export interface NormalizedStudy {
   pubmedUrl: string | null;
   europePmcUrl: string | null;
   doiUrl: string | null;
+  openAlexUrl?: string | null;
+  citedByCount?: number | null;
   sources: ScientificSource[];
   publicationTypes: string[];
   meshTerms: string[];
@@ -210,6 +257,7 @@ export interface NormalizedStudy {
 }
 
 export interface SearchResponsePayload {
+  searchId?: string;
   strategy: ClinicalSearchStrategy;
   audit: SearchAudit;
   studies: NormalizedStudy[];

@@ -7,6 +7,10 @@ import {
   type RawSessionRow,
   type RawSessionStudyRow,
 } from '@/lib/persistence/sessions';
+import {
+  getServerSearchSessionAsync,
+  saveServerSearchSessionAsync,
+} from '@/lib/search/session-store';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
@@ -79,6 +83,15 @@ export async function GET(
     (claimRows ?? []) as unknown as RawSessionClaimRow[]
   );
 
+  // Hidratar en el almacén del servidor para que síntesis y texto completo posteriores
+  // usen un searchId verificado del servidor sin confiar en payloads del cliente.
+  const searchId = await saveServerSearchSessionAsync(
+    detail.searchResult,
+    detail.fullTextByStudyId,
+    detail.synthesis
+  );
+  detail.searchResult.searchId = searchId;
+
   return Response.json({ session: detail });
 }
 
@@ -119,7 +132,21 @@ export async function PATCH(
     );
   }
 
-  const { searchResult, synthesis, fullTextByStudyId, title } = parsed.data;
+  const { searchId, title } = parsed.data;
+  const serverRecord = await getServerSearchSessionAsync(searchId);
+  if (!serverRecord) {
+    return Response.json(
+      {
+        error:
+          'La búsqueda asociada expiró o no existe en el servidor. Recarga la sesión o ejecuta la búsqueda de nuevo.',
+        code: 'SEARCH_SESSION_NOT_FOUND',
+      },
+      { status: 404 }
+    );
+  }
+
+  const { searchResult, fullTextByStudyId } = serverRecord;
+  const synthesis = serverRecord.latestSynthesis;
   const sessionTitle = buildSessionTitle(
     searchResult.strategy.originalQuestion,
     title

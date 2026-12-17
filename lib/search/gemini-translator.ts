@@ -2,6 +2,11 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import {
+  buildQueriesFromConcepts,
+  repairTranslatedConcepts,
+  validateEnglishSearchTerms,
+} from '@/lib/search/query-repair';
+import {
   applyFiltersToEuropePmcQuery,
   applyFiltersToPubMedQuery,
   buildClinicalSearchStrategy,
@@ -11,6 +16,7 @@ import type {
   ClinicalConcept,
   ClinicalSearchStrategy,
   SearchFilters,
+  SearchRepairStep,
 } from '@/lib/types';
 
 export const GeminiSearchTranslationSchema = z.object({
@@ -69,15 +75,15 @@ const TRANSLATION_MODELS = [
   'gemini-flash-lite-latest',
 ] as const;
 
-const TRANSLATION_SYSTEM_PROMPT = `Eres un documentalista biomédico experto en fisioterapia, rehabilitación y recuperación de literatura en PubMed y Europe PMC.
+const TRANSLATION_SYSTEM_PROMPT = `Eres un documentalista biomédico experto en fisioterapia, rehabilitación y recuperación de literatura en PubMed, Europe PMC y OpenAlex.
 
 Tu tarea es normalizar y traducir una consulta clínica del usuario (frecuentemente en español y con posibles erratas ortográficas o falta de tildes) a una estrategia estructurada en inglés médico.
 
 REGLAS OBLIGATORIAS:
 1. Corrige erratas ortográficas o anatómicas evidentes en "corrected_original" (ej. "puncion seca en infrespinoso" -> "punción seca en infraespinoso").
-2. Traduce los conceptos clínicos al inglés biomédico estándar en "english_query" (ej. "dry needling infraspinatus rotator cuff").
-3. Construye "pubmed_query" combinando sinónimos en inglés con [Title/Abstract] y descriptores [MeSH Terms] reales cuando estés seguro de su existencia exacta (ej. "Dry Needling"[MeSH Terms], "Exercise Therapy"[MeSH Terms], "Low Back Pain"[MeSH Terms], "Tendinopathy"[MeSH Terms], "Rotator Cuff Injuries"[MeSH Terms], "Musculoskeletal Manipulations"[MeSH Terms]). Para músculos específicos o términos sin MeSH exacto (ej. "infraspinatus"), usa [Title/Abstract] junto a un término anatómico padre relevante en OR si ayuda (ej. ("infraspinatus"[Title/Abstract] OR "rotator cuff"[Title/Abstract])).
-4. Construye "europe_pmc_query" equivalente pero concisa, usando un máximo de una frase entrecomillada y el resto como tokens agrupados con paréntesis/OR/AND (ej. ("dry needling") AND (infraspinatus OR "rotator cuff")) para evitar lentitud en Europe PMC.
+2. Traduce los conceptos clínicos al inglés biomédico estándar en "english_query" (ej. "dry needling infraspinatus"). Evita añadir palabras de relleno genéricas que diluyan la búsqueda.
+3. Construye "pubmed_query" combinando sinónimos en inglés con [Title/Abstract] y descriptores [MeSH Terms] reales cuando estés seguro de su existencia exacta (ej. "Dry Needling"[MeSH Terms], "Exercise Therapy"[MeSH Terms], "Low Back Pain"[MeSH Terms], "Tendinopathy"[MeSH Terms], "Rotator Cuff Injuries"[MeSH Terms], "Musculoskeletal Manipulations"[MeSH Terms]). Para músculos específicos o estructuras concretas (ej. "infraspinatus"), prioriza el término anatómico específico en [Title/Abstract] antes de ampliar con términos demasiado genéricos.
+4. Construye "europe_pmc_query" equivalente acotada a título y abstract con formato conciso (TITLE:(...) OR ABSTRACT:(...)) para evitar ruido de bibliografía y mantener baja latencia (ej. (TITLE:("dry needling") OR ABSTRACT:("dry needling")) AND (TITLE:(infraspinatus) OR ABSTRACT:(infraspinatus))).
 5. NO incluyas filtros de fechas, tipo de publicación ni Open Access en "pubmed_query" ni en "europe_pmc_query"; esos filtros los añade el sistema aparte.`;
 
 function hasBalancedParentheses(query: string): boolean {
@@ -95,9 +101,10 @@ function hasBalancedParentheses(query: string): boolean {
 export function buildStrategyFromTranslation(
   originalQuestion: string,
   translation: GeminiSearchTranslation,
-  filters: SearchFilters
+  filters: SearchFilters,
+  translatorModel?: string
 ): ClinicalSearchStrategy {
-  const concepts: ClinicalConcept[] = translation.concepts.map((c) => ({
+  const initialConcepts: ClinicalConcept[] = translation.concepts.map((c) => ({
     originalTerm: c.original_term.trim() || originalQuestion.trim(),
     englishTerm: c.english_term.trim(),
     ...(c.mesh_term?.trim() ? { meshTerm: c.mesh_term.trim() } : {}),
@@ -108,19 +115,65 @@ export function buildStrategyFromTranslation(
     role: c.role,
   }));
 
-  const noFilters: SearchFilters = { studyTypes: [], openAccessOnly: false };
-  const fallbackStrategy = buildClinicalSearchStrategy(
+  const preValidation = validateEnglishSearchTerms(
     translation.english_query,
-    noFilters
+    initialConcepts,
+    originalQuestion
   );
 
-  const rawPubmed = hasBalancedParentheses(translation.pubmed_query.trim())
-    ? translation.pubmed_query.trim()
-    : fallbackStrategy.pubmedQuery;
+  let concepts = initialConcepts;
+  let englishQuery = translation.english_query.trim();
+  const repairSteps: SearchRepairStep[] = [];
+  let repairedByLinguisticCheck = false;
 
-  const rawEurope = hasBalancedParentheses(translation.europe_pmc_query.trim())
-    ? translation.europe_pmc_query.trim()
-    : fallbackStrategy.europePmcQuery;
+  if (preValidation.hasSpanishLeakage) {
+    const { repairedConcepts, repairActions } = repairTranslatedConcepts(
+      initialConcepts,
+      originalQuestion
+    );
+    if (repairedConcepts.length > 0) {
+      concepts = repairedConcepts;
+      englishQuery = repairedConcepts
+        .map((c) => c.englishTerm)
+        .join(' ')
+        .trim();
+      repairedByLinguisticCheck = true;
+      const rebuiltForAudit = buildQueriesFromConcepts(
+        concepts,
+        filters,
+        englishQuery
+      );
+      repairSteps.push({
+        step: 1,
+        stage: 'linguistic_precheck',
+        reason: preValidation.warnings.join(' '),
+        action:
+          repairActions.join(' | ') ||
+          'Se limpiaron términos en español que permanecían en la traducción.',
+        englishQuery,
+        pubmedQuery: rebuiltForAudit.pubmedQuery,
+        europePmcQuery: rebuiltForAudit.europePmcQuery,
+        openAlexQuery: rebuiltForAudit.openAlexQuery,
+      });
+    }
+  }
+
+  const rebuiltFromConcepts = buildQueriesFromConcepts(
+    concepts,
+    filters,
+    englishQuery
+  );
+
+  const noFilters: SearchFilters = { studyTypes: [], openAccessOnly: false };
+  const fallbackStrategy = buildClinicalSearchStrategy(englishQuery, noFilters);
+
+  const queryValidation = validateEnglishSearchTerms(
+    `${translation.pubmed_query} ${translation.europe_pmc_query}`,
+    concepts,
+    originalQuestion
+  );
+  const mustRebuildQueries =
+    repairedByLinguisticCheck || queryValidation.hasSpanishLeakage;
 
   const hasFilters =
     filters.studyTypes.length > 0 ||
@@ -128,12 +181,29 @@ export function buildStrategyFromTranslation(
     filters.yearTo !== undefined ||
     filters.openAccessOnly;
 
-  const pubmedQuery = hasFilters
-    ? applyFiltersToPubMedQuery(rawPubmed, filters)
-    : rawPubmed;
-  const europePmcQuery = hasFilters
-    ? applyFiltersToEuropePmcQuery(rawEurope, filters)
-    : rawEurope;
+  const pubmedQuery = mustRebuildQueries
+    ? rebuiltFromConcepts.pubmedQuery
+    : (() => {
+        const rawPubmed = hasBalancedParentheses(translation.pubmed_query.trim())
+          ? translation.pubmed_query.trim()
+          : fallbackStrategy.pubmedQuery;
+        return hasFilters
+          ? applyFiltersToPubMedQuery(rawPubmed, filters)
+          : rawPubmed;
+      })();
+
+  const europePmcQuery = mustRebuildQueries
+    ? rebuiltFromConcepts.europePmcQuery
+    : (() => {
+        const rawEurope = hasBalancedParentheses(
+          translation.europe_pmc_query.trim()
+        )
+          ? translation.europe_pmc_query.trim()
+          : fallbackStrategy.europePmcQuery;
+        return hasFilters
+          ? applyFiltersToEuropePmcQuery(rawEurope, filters)
+          : rawEurope;
+      })();
 
   const meshTerms = Array.from(
     new Set(
@@ -147,12 +217,35 @@ export function buildStrategyFromTranslation(
     new Set(concepts.flatMap((c) => [c.englishTerm, ...c.synonyms]))
   );
 
+  const finalValidation = validateEnglishSearchTerms(
+    englishQuery,
+    concepts,
+    originalQuestion
+  );
+
   return {
     originalQuestion: originalQuestion.trim(),
     correctedOriginal: translation.corrected_original.trim(),
-    englishQuery: translation.english_query.trim(),
+    englishQuery,
+    openAlexQuery: englishQuery,
     queryBuilderMode: 'gemini_clinical_translator',
     relaxedFallbackApplied: false,
+    repairAudit: {
+      translationStatus: repairedByLinguisticCheck
+        ? 'gemini_repaired'
+        : 'gemini_success',
+      ...(translatorModel ? { translatorModel } : {}),
+      linguisticValidation: finalValidation,
+      repaired: repairedByLinguisticCheck,
+      steps: repairSteps,
+      finalConfidence: finalValidation.isValidEnglishQuery ? 'high' : 'limited',
+      ...(!finalValidation.isValidEnglishQuery
+        ? {
+            limitationNotice:
+              'La consulta traducida conserva términos ambiguos o no traducidos; interpreta los resultados con cautela.',
+          }
+        : {}),
+    },
     detectedLanguage: translation.detected_language,
     concepts,
     meshTerms,
@@ -167,7 +260,8 @@ export function buildStrategyFromTranslation(
 /**
  * Pre-procesa la pregunta del usuario con Gemini para corregir erratas,
  * traducirla al inglés clínico y generar queries para PubMed y Europe PMC.
- * Si falla o no hay clave API, cae de forma transparente al diccionario clínico local.
+ * Si falla o no hay clave API, registra el motivo explícito y cae de forma
+ * transparente al diccionario clínico local con validación lingüística.
  */
 export async function prepareClinicalSearchStrategy(
   question: string,
@@ -177,12 +271,20 @@ export async function prepareClinicalSearchStrategy(
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY;
 
   if (!apiKey || !apiKey.trim()) {
-    return buildClinicalSearchStrategy(question, filters);
+    const fallback = buildClinicalSearchStrategy(question, filters);
+    const reason =
+      'Sin clave de Gemini configurada (GOOGLE_GENERATIVE_AI_API_KEY / GEMINI_API_KEY).';
+    fallback.translationFailureReason = reason;
+    if (fallback.repairAudit) {
+      fallback.repairAudit.translationFailureReason = reason;
+    }
+    return fallback;
   }
 
   const configuredModel = process.env.GEMINI_MODEL?.trim();
   const models = configuredModel ? [configuredModel] : [...TRANSLATION_MODELS];
   const googleProvider = createGoogleGenerativeAI({ apiKey });
+  const failureReasons: string[] = [];
 
   for (const modelId of models) {
     try {
@@ -192,17 +294,30 @@ export async function prepareClinicalSearchStrategy(
           schema: GeminiSearchTranslationSchema,
         }),
         temperature: 0,
-        maxRetries: 0,
-        abortSignal: AbortSignal.timeout(10000),
+        maxRetries: 1,
+        abortSignal: AbortSignal.timeout(12000),
         system: TRANSLATION_SYSTEM_PROMPT,
         prompt: `Consulta clínica del usuario:\n"${question.trim()}"`,
       });
 
-      return buildStrategyFromTranslation(question, result.output, filters);
-    } catch {
-      // Intentar siguiente modelo o caer al diccionario clínico local
+      return buildStrategyFromTranslation(
+        question,
+        result.output,
+        filters,
+        modelId
+      );
+    } catch (err) {
+      const detail =
+        err instanceof Error ? err.message : 'Error desconocido de traducción';
+      failureReasons.push(`${modelId}: ${detail}`);
     }
   }
 
-  return buildClinicalSearchStrategy(question, filters);
+  const fallback = buildClinicalSearchStrategy(question, filters);
+  const aggregatedReason = failureReasons.join(' | ');
+  fallback.translationFailureReason = aggregatedReason;
+  if (fallback.repairAudit) {
+    fallback.repairAudit.translationFailureReason = aggregatedReason;
+  }
+  return fallback;
 }

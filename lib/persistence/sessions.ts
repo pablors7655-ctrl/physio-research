@@ -13,63 +13,10 @@ import type {
 } from '@/lib/types';
 
 export const SaveSessionPayloadSchema = z.object({
+  searchId: z
+    .string()
+    .uuid('Se requiere un identificador válido de búsqueda del servidor.'),
   title: z.string().trim().min(1).max(160).optional(),
-  searchResult: z.object({
-    strategy: z.object({
-      originalQuestion: z.string().min(1),
-    }).passthrough(),
-    audit: z.object({
-      executedAt: z.string(),
-    }).passthrough(),
-    studies: z.array(
-      z.object({
-        id: z.string().min(1),
-      }).passthrough()
-    ),
-  }),
-  synthesis: z
-    .object({
-      clinical_synthesis: z.object({
-        what_we_know: z.string(),
-        what_we_do_not_know: z.string(),
-        contradictory_results: z.string(),
-        statistical_vs_clinical_relevance: z.string(),
-      }),
-      claims: z.array(
-        z.object({
-          claim_id: z.string(),
-          claim_text: z.string(),
-          supporting_study_ids: z.array(z.string()),
-          contradicting_study_ids: z.array(z.string()),
-          evidence_relationship: z.enum([
-            'direct_support',
-            'partial_support',
-            'contradictory',
-          ]),
-          source_location: z.enum([
-            'abstract',
-            'full_text',
-            'abstract_and_full_text',
-          ]),
-          confidence_or_uncertainty: z.string(),
-          explanation: z.string(),
-        })
-      ),
-      study_citations: z.array(z.unknown()),
-      metadata: z.unknown(),
-    })
-    .nullable(),
-  fullTextByStudyId: z
-    .record(
-      z.string(),
-      z.array(
-        z.object({
-          heading: z.string(),
-          text: z.string(),
-        })
-      )
-    )
-    .default({}),
 });
 
 export type SaveSessionPayload = z.infer<typeof SaveSessionPayloadSchema>;

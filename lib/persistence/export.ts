@@ -30,6 +30,8 @@ function relationshipLabel(
       return 'Respaldo parcial';
     case 'contradictory':
       return 'Contradictorio';
+    case 'insufficient_evidence':
+      return 'Evidencia insuficiente';
   }
 }
 

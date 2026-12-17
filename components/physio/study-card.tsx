@@ -146,7 +146,11 @@ export function StudyCard({
                 variant="secondary"
                 className="bg-slate-100 text-slate-600 text-[11px]"
               >
-                {src === 'pubmed' ? 'PubMed' : 'Europe PMC'}
+                {src === 'pubmed'
+                  ? 'PubMed'
+                  : src === 'europe_pmc'
+                    ? 'Europe PMC'
+                    : 'OpenAlex'}
               </Badge>
             ))}
           </div>

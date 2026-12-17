@@ -16,6 +16,8 @@ export interface MergedRawRecord {
   pubmedUrl: string | null;
   europePmcUrl: string | null;
   doiUrl: string | null;
+  openAlexUrl: string | null;
+  citedByCount: number | null;
   sources: ScientificSource[];
   publicationTypes: string[];
   meshTerms: string[];
@@ -44,6 +46,48 @@ export function normalizePmid(pmid: string | null | undefined): string | null {
   return cleaned || null;
 }
 
+export function normalizePmcid(pmcid: string | null | undefined): string | null {
+  if (!pmcid) return null;
+  const match = pmcid.trim().toUpperCase().match(/PMC\d+/);
+  return match ? match[0] : null;
+}
+
+function normalizeTitleForDedup(title: string): string {
+  return title
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractFirstAuthorSurname(authors: string[]): string {
+  const first = authors[0]?.trim();
+  if (!first) return '';
+  const normalized = first
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z\s]/g, ' ')
+    .trim();
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  return tokens[tokens.length - 1] ?? '';
+}
+
+function buildTitleYearAuthorKey(
+  title: string,
+  year: number | null,
+  authors: string[]
+): string | null {
+  if (!year) return null;
+  const cleanTitle = normalizeTitleForDedup(title);
+  if (cleanTitle.length < 25) return null;
+  const surname = extractFirstAuthorSurname(authors);
+  if (!surname) return null;
+  return `${cleanTitle}|${year}|${surname}`;
+}
+
 function buildRecordId(
   pmid: string | null,
   doi: string | null,
@@ -56,13 +100,23 @@ function buildRecordId(
   return `record:${fallbackIndex}`;
 }
 
+function pickHigherCitedBy(
+  a: number | null | undefined,
+  b: number | null | undefined
+): number | null {
+  if (typeof a === 'number' && typeof b === 'number') return Math.max(a, b);
+  if (typeof a === 'number') return a;
+  if (typeof b === 'number') return b;
+  return null;
+}
+
 function mergeTwoRecords(
   existing: MergedRawRecord,
   incoming: RawRetrievedRecord
 ): MergedRawRecord {
   const incomingDoi = normalizeDoi(incoming.doi);
   const incomingPmid = normalizePmid(incoming.pmid);
-  const incomingPmcid = incoming.pmcid?.trim().toUpperCase() || null;
+  const incomingPmcid = normalizePmcid(incoming.pmcid);
 
   const sources = Array.from(new Set([...existing.sources, incoming.source]));
   const publicationTypes = Array.from(
@@ -72,7 +126,6 @@ function mergeTwoRecords(
     new Set([...existing.meshTerms, ...incoming.meshTerms])
   );
 
-  // Preferir el abstract más completo (o con secciones estructuradas)
   const existingAbsLen = existing.abstract?.length ?? 0;
   const incomingAbsLen = incoming.abstract?.length ?? 0;
   const useIncomingAbstract =
@@ -111,6 +164,11 @@ function mergeTwoRecords(
       existing.europePmcUrl ??
       (incoming.source === 'europe_pmc' ? incoming.sourceUrl : null),
     doiUrl: existing.doiUrl ?? (doi ? `https://doi.org/${doi}` : null),
+    openAlexUrl:
+      existing.openAlexUrl ??
+      incoming.openAlexUrl ??
+      (incoming.source === 'openalex' ? incoming.sourceUrl : null),
+    citedByCount: pickHigherCitedBy(existing.citedByCount, incoming.citedByCount),
     sources,
     publicationTypes,
     meshTerms,
@@ -126,8 +184,9 @@ function mergeTwoRecords(
 }
 
 /**
- * Unifica registros de PubMed y Europe PMC eliminando duplicados determinísticamente
- * mediante DOI y PMID, preservando la procedencia de ambas fuentes sin inventar datos.
+ * Unifica registros de PubMed, Europe PMC y OpenAlex eliminando duplicados
+ * determinísticamente mediante DOI, PMID, PMCID y último recurso controlado
+ * de título normalizado + año + primer autor.
  */
 export function deduplicateRecords(records: RawRetrievedRecord[]): {
   records: MergedRawRecord[];
@@ -136,16 +195,21 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
   const mergedList: MergedRawRecord[] = [];
   const doiIndex = new Map<string, number>();
   const pmidIndex = new Map<string, number>();
+  const pmcidIndex = new Map<string, number>();
+  const titleYearIndex = new Map<string, number>();
 
   let matchedByDoi = 0;
   let matchedByPmid = 0;
+  let matchedByPmcid = 0;
+  let matchedByTitleYear = 0;
   let duplicatesRemoved = 0;
 
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     const doi = normalizeDoi(rec.doi);
     const pmid = normalizePmid(rec.pmid);
-    const pmcid = rec.pmcid?.trim().toUpperCase() || null;
+    const pmcid = normalizePmcid(rec.pmcid);
+    const titleKey = buildTitleYearAuthorKey(rec.title, rec.year, rec.authors);
 
     let matchIdx: number | undefined;
     if (doi && doiIndex.has(doi)) {
@@ -154,6 +218,12 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
     } else if (pmid && pmidIndex.has(pmid)) {
       matchIdx = pmidIndex.get(pmid);
       matchedByPmid++;
+    } else if (pmcid && pmcidIndex.has(pmcid)) {
+      matchIdx = pmcidIndex.get(pmcid);
+      matchedByPmcid++;
+    } else if (titleKey && titleYearIndex.has(titleKey)) {
+      matchIdx = titleYearIndex.get(titleKey);
+      matchedByTitleYear++;
     }
 
     if (matchIdx !== undefined) {
@@ -161,6 +231,13 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
       mergedList[matchIdx] = updated;
       if (updated.doi) doiIndex.set(updated.doi, matchIdx);
       if (updated.pmid) pmidIndex.set(updated.pmid, matchIdx);
+      if (updated.pmcid) pmcidIndex.set(updated.pmcid, matchIdx);
+      const updatedTitleKey = buildTitleYearAuthorKey(
+        updated.title,
+        updated.year,
+        updated.authors
+      );
+      if (updatedTitleKey) titleYearIndex.set(updatedTitleKey, matchIdx);
       duplicatesRemoved++;
       continue;
     }
@@ -183,6 +260,9 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
             : null,
       europePmcUrl: rec.source === 'europe_pmc' ? rec.sourceUrl : null,
       doiUrl: doi ? `https://doi.org/${doi}` : null,
+      openAlexUrl:
+        rec.openAlexUrl ?? (rec.source === 'openalex' ? rec.sourceUrl : null),
+      citedByCount: rec.citedByCount ?? null,
       sources: [rec.source],
       publicationTypes: Array.from(new Set(rec.publicationTypes)),
       meshTerms: Array.from(new Set(rec.meshTerms)),
@@ -197,6 +277,8 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
     mergedList.push(entry);
     if (doi) doiIndex.set(doi, newIndex);
     if (pmid) pmidIndex.set(pmid, newIndex);
+    if (pmcid) pmcidIndex.set(pmcid, newIndex);
+    if (titleKey) titleYearIndex.set(titleKey, newIndex);
   }
 
   return {
@@ -207,6 +289,8 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
       duplicatesRemoved,
       matchedByDoi,
       matchedByPmid,
+      matchedByPmcid,
+      matchedByTitleYear,
     },
   };
 }

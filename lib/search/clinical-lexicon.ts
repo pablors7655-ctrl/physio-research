@@ -95,34 +95,90 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
   },
   {
     patterns: [
-      'manguito rotador',
-      'rotator cuff',
-      'lesion del manguito rotador',
-    ],
-    englishTerm: 'rotator cuff injuries',
-    meshTerm: 'Rotator Cuff Injuries',
-    synonyms: [
-      'rotator cuff',
-      'rotator cuff tendinopathy',
-      'rotator cuff tear',
-    ],
-    role: 'population',
-  },
-  {
-    patterns: [
+      'sindrome de dolor subacromial',
+      'dolor subacromial',
       'pinzamiento subacromial',
       'sindrome subacromial',
       'hombro doloroso',
       'shoulder impingement',
       'subacromial pain',
+      'subacromial pain syndrome',
     ],
     englishTerm: 'subacromial pain syndrome',
     meshTerm: 'Shoulder Impingement Syndrome',
     synonyms: [
-      'shoulder impingement',
       'subacromial pain syndrome',
+      'shoulder impingement',
       'subacromial impingement',
     ],
+    role: 'population',
+  },
+  {
+    patterns: [
+      'roturas degenerativas del manguito rotador',
+      'rotura degenerativa del manguito rotador',
+      'rotura del manguito rotador',
+      'roturas del manguito rotador',
+      'lesion del manguito rotador',
+      'manguito rotador',
+      'rotator cuff tear',
+      'rotator cuff',
+    ],
+    englishTerm: 'rotator cuff injuries',
+    meshTerm: 'Rotator Cuff Injuries',
+    synonyms: [
+      'rotator cuff tear',
+      'rotator cuff tendinopathy',
+      'rotator cuff',
+    ],
+    role: 'population',
+  },
+  {
+    patterns: ['infraespinoso', 'infrespinoso', 'infraspinatus'],
+    englishTerm: 'infraspinatus',
+    synonyms: ['infraspinatus', 'infraspinatus muscle'],
+    role: 'population',
+  },
+  {
+    patterns: ['supraespinoso', 'supraspinoso', 'supraspinatus'],
+    englishTerm: 'supraspinatus',
+    synonyms: ['supraspinatus', 'supraspinatus tendon'],
+    role: 'population',
+  },
+  {
+    patterns: ['trapecio superior', 'upper trapezius'],
+    englishTerm: 'upper trapezius',
+    synonyms: ['upper trapezius', 'trapezius muscle'],
+    role: 'population',
+  },
+  {
+    patterns: ['radiculopatia cervical', 'cervical radiculopathy'],
+    englishTerm: 'cervical radiculopathy',
+    meshTerm: 'Radiculopathy',
+    synonyms: ['cervical radiculopathy', 'cervical radicular pain'],
+    role: 'population',
+  },
+  {
+    patterns: [
+      'cervicalgia cronica inespecifica',
+      'cervicalgia cronica',
+      'dolor cervical cronico',
+      'chronic neck pain',
+    ],
+    englishTerm: 'chronic neck pain',
+    meshTerm: 'Neck Pain',
+    synonyms: ['chronic neck pain', 'neck pain'],
+    role: 'population',
+  },
+  {
+    patterns: [
+      'lumbalgia aguda',
+      'dolor lumbar agudo',
+      'acute low back pain',
+    ],
+    englishTerm: 'acute low back pain',
+    meshTerm: 'Low Back Pain',
+    synonyms: ['acute low back pain', 'low back pain'],
     role: 'population',
   },
   {
@@ -134,15 +190,17 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
   },
   {
     patterns: [
+      'epicondilalgia lateral',
       'epicondilalgia',
       'epicondilitis lateral',
       'codo de tenista',
+      'lateral epicondylalgia',
       'lateral epicondylitis',
       'tennis elbow',
     ],
-    englishTerm: 'lateral epicondylitis',
+    englishTerm: 'lateral epicondylalgia',
     meshTerm: 'Tennis Elbow',
-    synonyms: ['lateral epicondylitis', 'lateral epicondylalgia', 'tennis elbow'],
+    synonyms: ['lateral epicondylalgia', 'lateral epicondylitis', 'tennis elbow'],
     role: 'population',
   },
   {
@@ -197,10 +255,28 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
     role: 'population',
   },
   {
-    patterns: ['esguince de tobillo', 'inestabilidad de tobillo', 'ankle sprain'],
-    englishTerm: 'ankle sprain',
+    patterns: [
+      'inestabilidad cronica de tobillo',
+      'inestabilidad de tobillo',
+      'esguince de tobillo',
+      'chronic ankle instability',
+      'ankle sprain',
+    ],
+    englishTerm: 'chronic ankle instability',
     meshTerm: 'Ankle Injuries',
-    synonyms: ['ankle sprain', 'chronic ankle instability'],
+    synonyms: ['chronic ankle instability', 'ankle instability', 'ankle sprain'],
+    role: 'population',
+  },
+  {
+    patterns: [
+      'dolor musculoesqueletico cronico',
+      'dolor cronico',
+      'chronic musculoskeletal pain',
+      'chronic pain',
+    ],
+    englishTerm: 'chronic musculoskeletal pain',
+    meshTerm: 'Chronic Pain',
+    synonyms: ['chronic musculoskeletal pain', 'chronic pain'],
     role: 'population',
   },
   {
@@ -260,7 +336,148 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
     role: 'population',
   },
 
-  // --- Intervenciones y modalidades terapéuticas (Intervention / Comparator) ---
+  // --- Intervenciones y comparadores terapéuticos/quirúrgicos ---
+  {
+    patterns: [
+      'descompresion subacromial quirurgica',
+      'descompresion subacromial',
+      'subacromial decompression',
+      'arthroscopic subacromial decompression',
+    ],
+    englishTerm: 'subacromial decompression',
+    meshTerm: 'Decompression, Surgical',
+    synonyms: [
+      'subacromial decompression',
+      'arthroscopic subacromial decompression',
+      'surgical decompression',
+    ],
+    role: 'comparator',
+  },
+  {
+    patterns: [
+      'cirugia artroscopica',
+      'tratamiento quirurgico',
+      'cirugia',
+      'quirurgica',
+      'quirurgico',
+      'surgical',
+      'surgery',
+    ],
+    englishTerm: 'surgery',
+    meshTerm: 'Surgical Procedures, Operative',
+    synonyms: ['surgery', 'surgical treatment', 'arthroscopic surgery'],
+    role: 'comparator',
+  },
+  {
+    patterns: [
+      'movilizacion articular con movimiento de mulligan',
+      'movilizacion con movimiento de mulligan',
+      'movilizacion con movimiento',
+      'mulligan',
+      'mobilization with movement',
+    ],
+    englishTerm: 'Mulligan mobilization with movement',
+    meshTerm: 'Musculoskeletal Manipulations',
+    synonyms: ['mobilization with movement', 'Mulligan', 'MWM'],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'entrenamiento de carga progresiva',
+      'carga progresiva',
+      'progressive loading',
+    ],
+    englishTerm: 'progressive loading exercise',
+    meshTerm: 'Exercise Therapy',
+    synonyms: [
+      'progressive loading',
+      'progressive resistance exercise',
+      'exercise therapy',
+    ],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'fortalecimiento cervical',
+      'cervical strengthening',
+      'neck strengthening',
+    ],
+    englishTerm: 'cervical strengthening exercise',
+    meshTerm: 'Exercise Therapy',
+    synonyms: ['cervical strengthening', 'neck strengthening', 'resistance training'],
+    role: 'intervention',
+  },
+  {
+    patterns: ['ejercicio general', 'general exercise'],
+    englishTerm: 'general exercise',
+    meshTerm: 'Exercise',
+    synonyms: ['general exercise', 'general physical activity'],
+    role: 'comparator',
+  },
+  {
+    patterns: [
+      'ejercicio aerobico',
+      'entrenamiento aerobico',
+      'aerobic exercise',
+    ],
+    englishTerm: 'aerobic exercise',
+    meshTerm: 'Aerobic Exercise',
+    synonyms: ['aerobic exercise', 'endurance training'],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'ejercicio graduado',
+      'actividad graduada',
+      'graded exercise',
+      'graded activity',
+    ],
+    englishTerm: 'graded exercise',
+    meshTerm: 'Exercise Therapy',
+    synonyms: ['graded exercise', 'graded activity', 'graded exposure'],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'entrenamiento neuromuscular',
+      'ejercicio neuromuscular',
+      'neuromuscular training',
+    ],
+    englishTerm: 'neuromuscular training',
+    meshTerm: 'Exercise Therapy',
+    synonyms: ['neuromuscular training', 'neuromuscular exercise', 'balance training'],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'educacion en neurociencia del dolor',
+      'neurociencia del dolor',
+      'pain neuroscience education',
+    ],
+    englishTerm: 'pain neuroscience education',
+    meshTerm: 'Patient Education as Topic',
+    synonyms: ['pain neuroscience education', 'pain education'],
+    role: 'intervention',
+  },
+  {
+    patterns: [
+      'educacion terapeutica del paciente',
+      'educacion terapeutica',
+      'therapeutic patient education',
+      'patient education',
+    ],
+    englishTerm: 'therapeutic patient education',
+    meshTerm: 'Patient Education as Topic',
+    synonyms: ['patient education', 'therapeutic patient education'],
+    role: 'intervention',
+  },
+  {
+    patterns: ['movilizacion cervical', 'cervical mobilization'],
+    englishTerm: 'cervical mobilization',
+    meshTerm: 'Musculoskeletal Manipulations',
+    synonyms: ['cervical mobilization', 'manual therapy'],
+    role: 'intervention',
+  },
   {
     patterns: [
       'ejercicio excentrico',
@@ -382,10 +599,9 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
   {
     patterns: [
       'educacion en dolor',
-      'neurociencia del dolor',
-      'pain neuroscience education',
+      'pain education',
     ],
-    englishTerm: 'pain neuroscience education',
+    englishTerm: 'pain education',
     meshTerm: 'Patient Education as Topic',
     synonyms: ['pain neuroscience education', 'pain education'],
     role: 'intervention',
@@ -456,6 +672,13 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
     role: 'outcome',
   },
   {
+    patterns: ['kinesiofobia', 'miedo al movimiento', 'kinesiophobia'],
+    englishTerm: 'kinesiophobia',
+    meshTerm: 'Kinesiophobia',
+    synonyms: ['kinesiophobia', 'fear-avoidance'],
+    role: 'outcome',
+  },
+  {
     patterns: ['equilibrio', 'control postural', 'balance', 'prevencion de caidas'],
     englishTerm: 'postural balance',
     meshTerm: 'Postural Balance',
@@ -463,6 +686,49 @@ export const PHYSIOTHERAPY_LEXICON: LexiconEntry[] = [
     role: 'outcome',
   },
 ];
+
+/**
+ * Palabras de relleno/comparación exclusivas o predominantes del español que no
+ * deben pasar como cláusulas literales AND en inglés cuando quedan sin emparejar.
+ */
+export const SPANISH_FILLER_STOPWORDS = new Set([
+  'abierto', 'abierta', 'acerca', 'activos', 'actual', 'aguda', 'agudo',
+  'algun', 'alguna', 'algunas', 'algunos', 'anadir', 'aporta', 'aportan',
+  'articulacion', 'articular', 'asociado', 'asociada', 'beneficio', 'beneficios',
+  'calidad', 'cambio', 'cambios', 'caso', 'casos', 'clinica', 'clinicas',
+  'clinico', 'clinicos', 'coadyuvante', 'combinacion', 'combinada', 'combinado',
+  'combinar', 'comparacion', 'comparado', 'comparar', 'con', 'conclusion',
+  'conclusiones', 'conservador', 'consistencia', 'corto', 'criterio', 'criterios',
+  'cronica', 'cronico', 'cual', 'cuales', 'cuando', 'cuanto', 'degenerativa',
+  'degenerativas', 'degenerativo', 'despues', 'determinar', 'diferencia',
+  'diferencias', 'disminuye', 'dosis', 'duracion', 'durante', 'efecto', 'efectos',
+  'eficaz', 'eficacia', 'efectividad', 'ejecutar', 'empleo', 'entrenamiento',
+  'especifica', 'especifico', 'estudio', 'estudios', 'evaluacion', 'evidencia',
+  'existe', 'favorece', 'favorecen', 'fisioterapeutico', 'fisioterapeutica',
+  'forma', 'frecuencia', 'frente', 'fuerza', 'funcional', 'general', 'grado',
+  'grupos', 'hacer', 'hacia', 'hay', 'hombre', 'hombres', 'inclusion', 'indicado',
+  'inespecifica', 'inespecifico', 'inferior', 'intensidad', 'intervencion',
+  'intervenciones', 'largo', 'lesion', 'lesiones', 'manejo', 'mayor', 'media',
+  'mediante', 'medio', 'mejor', 'mejora', 'mejoran', 'mejorar', 'menor',
+  'metodo', 'metodos', 'modalidad', 'modalidades', 'movimiento', 'mujer',
+  'mujeres', 'musculoesqueletica', 'musculoesqueletico', 'nivel', 'nueva',
+  'nuevas', 'nuevo', 'nuevos', 'objetivo', 'objetivos', 'paciente', 'pacientes',
+  'padecen', 'para', 'parte', 'particular', 'personas', 'plazo', 'poblacion',
+  'poco', 'porcentaje', 'posible', 'postoperatorio', 'postquirurgico', 'practica',
+  'pregunta', 'presenta', 'presentan', 'prevencion', 'previene', 'previenen',
+  'prevenir', 'primaria', 'primario', 'primer', 'primera', 'primeros', 'principal',
+  'principales', 'problema', 'programa', 'programas', 'protocolo', 'protocolos',
+  'prueba', 'pruebas', 'puede', 'pueden', 'punto', 'puntos', 'quirurgica',
+  'quirurgico', 'real', 'realizar', 'recuperacion', 'reduce', 'reducen',
+  'reducir', 'reduccion', 'rehabilitacion', 'relacion', 'respecto', 'respuesta',
+  'resultado', 'resultados', 'riesgo', 'salud', 'segun', 'segunda', 'seguro',
+  'seguimiento', 'semana', 'semanas', 'sesion', 'sesiones', 'significativa',
+  'significativo', 'similar', 'similares', 'sindrome', 'sintoma', 'sintomas',
+  'sobre', 'solo', 'sola', 'subgrupo', 'suficiente', 'superior', 'superioridad',
+  'tecnica', 'tecnicas', 'terapeutica', 'terapeutico', 'terapia', 'tiempo',
+  'tiene', 'tienen', 'tipo', 'tipos', 'tratamiento', 'tratamientos', 'tras',
+  'uso', 'util', 'utilidad', 'valor', 'valores', 'variable', 'variables', 'vida',
+]);
 
 export const CLINICAL_STOPWORDS = new Set([
   // Español

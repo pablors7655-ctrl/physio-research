@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 
 interface StudyDetailDrawerProps {
+  searchId?: string;
   study: NormalizedStudy | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -178,6 +179,7 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
 }
 
 export function StudyDetailDrawer({
+  searchId,
   study,
   open,
   onOpenChange,
@@ -194,12 +196,13 @@ export function StudyDetailDrawer({
   const analyzedBadge = getAnalyzedBadge(sheet.analyzedScope);
 
   const canLoadFullText =
+    Boolean(searchId) &&
     Boolean(study.pmcid) &&
-    study.openAccess.isOpenAccess &&
+    (study.openAccess.isOpenAccess || study.openAccess.pmcOpenAccess) &&
     study.consultationScope !== 'full_text_open';
 
   const handleLoadFullText = async () => {
-    if (!study.pmcid) return;
+    if (!study.pmcid || !searchId) return;
     setLoadingFullText(true);
     setFullTextError(null);
 
@@ -207,7 +210,10 @@ export function StudyDetailDrawer({
       const res = await fetch('/api/studies/fulltext', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pmcid: study.pmcid }),
+        body: JSON.stringify({
+          searchId,
+          studyId: study.id,
+        }),
       });
 
       const data = (await res.json()) as {

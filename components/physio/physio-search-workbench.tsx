@@ -223,7 +223,7 @@ export function PhysioSearchWorkbench({
   };
 
   const runSynthesis = async () => {
-    if (!result || result.studies.length === 0) return;
+    if (!result || result.studies.length === 0 || !result.searchId) return;
 
     setSynthesisLoading(true);
     setSynthesisError(null);
@@ -236,8 +236,7 @@ export function PhysioSearchWorkbench({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          question: result.strategy.originalQuestion,
-          studies: result.studies,
+          searchId: result.searchId,
         }),
       });
 
@@ -265,7 +264,7 @@ export function PhysioSearchWorkbench({
   };
 
   const handleSaveSession = async () => {
-    if (!result) return;
+    if (!result || !result.searchId) return;
     if (!supabaseConfigured || !userEmail) {
       setAuthOpen(true);
       return;
@@ -284,9 +283,7 @@ export function PhysioSearchWorkbench({
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          searchResult: result,
-          synthesis,
-          fullTextByStudyId,
+          searchId: result.searchId,
         }),
       });
 
@@ -934,6 +931,7 @@ export function PhysioSearchWorkbench({
 
       {/* Drawer de Ficha Clínica Detallada (Fase 3) */}
       <StudyDetailDrawer
+        searchId={result?.searchId}
         study={detailStudy}
         open={detailStudy !== null}
         onOpenChange={(open) => {
