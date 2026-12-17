@@ -4,7 +4,7 @@ import {
   SaveSessionPayloadSchema,
   type RawSessionRow,
 } from '@/lib/persistence/sessions';
-import { getServerSearchSessionAsync } from '@/lib/search/session-store';
+import { inspectServerSearchSessionAccessAsync } from '@/lib/search/session-store';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
@@ -112,8 +112,17 @@ export async function POST(request: Request) {
   }
 
   const { searchId, title } = parsed.data;
-  const serverRecord = await getServerSearchSessionAsync(searchId);
-  if (!serverRecord) {
+  const access = await inspectServerSearchSessionAccessAsync(searchId, user.id);
+  if (access.status === 'forbidden') {
+    return Response.json(
+      {
+        error: 'No tienes permiso para guardar una búsqueda perteneciente a otro usuario.',
+        code: 'SEARCH_SESSION_FORBIDDEN',
+      },
+      { status: 403 }
+    );
+  }
+  if (access.status === 'not_found') {
     return Response.json(
       {
         error:
@@ -123,6 +132,7 @@ export async function POST(request: Request) {
       { status: 404 }
     );
   }
+  const serverRecord = access.record;
 
   const { searchResult, fullTextByStudyId } = serverRecord;
   const synthesis = serverRecord.latestSynthesis;

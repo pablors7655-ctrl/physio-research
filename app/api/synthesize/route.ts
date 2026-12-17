@@ -3,11 +3,10 @@ import { enrichTopStudiesWithOpenAccessFullText } from '@/lib/retrieval/full-tex
 import {
   attachFullTextToServerSearchAsync,
   attachSynthesisToServerSearchAsync,
-  getServerSearchSessionAsync,
+  inspectServerSearchSessionAccessAsync,
 } from '@/lib/search/session-store';
 import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
-import { isSupabaseConfigured } from '@/lib/supabase/config';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { getOptionalAuthenticatedUserId } from '@/lib/supabase/server';
 import {
   generateClinicalSynthesis,
   InsufficientEvidenceError,
@@ -24,18 +23,7 @@ const SynthesizeRequestSchema = z
   .strict();
 
 export async function POST(request: Request) {
-  let authenticatedUserId: string | null = null;
-  if (isSupabaseConfigured()) {
-    try {
-      const supabase = await createSupabaseServerClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      authenticatedUserId = user?.id ?? null;
-    } catch {
-      // Sin contexto de cookies en pruebas unitarias directas
-    }
-  }
+  const authenticatedUserId = await getOptionalAuthenticatedUserId();
 
   if (
     process.env.REQUIRE_AUTH_FOR_SYNTHESIS === 'true' &&
@@ -93,8 +81,20 @@ export async function POST(request: Request) {
     );
   }
 
-  const serverRecord = await getServerSearchSessionAsync(parsed.data.searchId);
-  if (!serverRecord) {
+  const access = await inspectServerSearchSessionAccessAsync(
+    parsed.data.searchId,
+    authenticatedUserId
+  );
+  if (access.status === 'forbidden') {
+    return Response.json(
+      {
+        error: 'No tienes permiso para sintetizar una búsqueda perteneciente a otro usuario.',
+        code: 'SEARCH_SESSION_FORBIDDEN',
+      },
+      { status: 403 }
+    );
+  }
+  if (access.status === 'not_found') {
     return Response.json(
       {
         error:
@@ -104,6 +104,7 @@ export async function POST(request: Request) {
       { status: 404 }
     );
   }
+  const serverRecord = access.record;
 
   const serverStudies = serverRecord.searchResult.studies;
   let selectedStudies = serverStudies;
@@ -164,7 +165,8 @@ export async function POST(request: Request) {
           parsed.data.searchId,
           updated.id,
           enrichment.fullTextByStudyId[updated.id] ?? [],
-          prov
+          prov,
+          authenticatedUserId
         );
       }
     }
@@ -174,7 +176,11 @@ export async function POST(request: Request) {
       studiesForSynthesis,
       fullTextForSynthesis
     );
-    await attachSynthesisToServerSearchAsync(parsed.data.searchId, synthesis);
+    await attachSynthesisToServerSearchAsync(
+      parsed.data.searchId,
+      synthesis,
+      authenticatedUserId
+    );
     return Response.json({
       ...synthesis,
       ...(fullTextAudit ? { fullTextAudit } : {}),

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { executeClinicalSearch } from '@/lib/search';
 import { saveServerSearchSessionAsync } from '@/lib/search/session-store';
 import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
+import { getOptionalAuthenticatedUserId } from '@/lib/supabase/server';
 
 const SearchRequestSchema = z.object({
   question: z
@@ -25,8 +26,12 @@ const SearchRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const authenticatedUserId = await getOptionalAuthenticatedUserId();
   const clientIp = getClientIp(request);
-  const rate = await checkRateLimitAsync(`search:${clientIp}`, 20, 60_000);
+  const rateKey = authenticatedUserId
+    ? `search:user:${authenticatedUserId}`
+    : `search:${clientIp}`;
+  const rate = await checkRateLimitAsync(rateKey, 20, 60_000);
   if (!rate.allowed) {
     return Response.json(
       {
@@ -94,7 +99,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const searchId = await saveServerSearchSessionAsync(payload);
+  const searchId = await saveServerSearchSessionAsync(
+    payload,
+    {},
+    null,
+    authenticatedUserId
+  );
   return Response.json({
     ...payload,
     searchId,

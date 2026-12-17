@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { z } from 'zod';
 import {
   buildSessionTitle,
   rehydrateSessionDetail,
@@ -8,12 +9,14 @@ import {
   type RawSessionStudyRow,
 } from '@/lib/persistence/sessions';
 import {
-  getServerSearchSessionAsync,
+  inspectServerSearchSessionAccessAsync,
   saveServerSearchSessionAsync,
 } from '@/lib/search/session-store';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
+
+const SessionIdSchema = z.string().uuid('Identificador de sesión inválido.');
 
 export async function GET(
   _req: NextRequest,
@@ -27,6 +30,14 @@ export async function GET(
   }
 
   const { id } = await params;
+  const idCheck = SessionIdSchema.safeParse(id);
+  if (!idCheck.success) {
+    return Response.json(
+      { error: idCheck.error.issues[0]?.message ?? 'ID de sesión inválido.' },
+      { status: 400 }
+    );
+  }
+
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -52,23 +63,25 @@ export async function GET(
     );
   }
 
-  const [{ data: studyRows, error: studiesErr }, { data: claimRows, error: claimsErr }] =
-    await Promise.all([
-      supabase
-        .from('session_studies')
-        .select(
-          'study_key, citation_number, study_data, full_text_sections, sort_order'
-        )
-        .eq('session_id', id)
-        .order('sort_order', { ascending: true }),
-      supabase
-        .from('session_claims')
-        .select(
-          'claim_id, claim_text, supporting_study_ids, contradicting_study_ids, evidence_relationship, source_location, source_sections, evidence_excerpt, confidence_or_uncertainty, explanation, sort_order'
-        )
-        .eq('session_id', id)
-        .order('sort_order', { ascending: true }),
-    ]);
+  const [
+    { data: studyRows, error: studiesErr },
+    { data: claimRows, error: claimsErr },
+  ] = await Promise.all([
+    supabase
+      .from('session_studies')
+      .select(
+        'study_key, citation_number, study_data, full_text_sections, sort_order'
+      )
+      .eq('session_id', id)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('session_claims')
+      .select(
+        'claim_id, claim_text, supporting_study_ids, contradicting_study_ids, evidence_relationship, source_location, source_sections, evidence_excerpt, confidence_or_uncertainty, explanation, sort_order'
+      )
+      .eq('session_id', id)
+      .order('sort_order', { ascending: true }),
+  ]);
 
   if (studiesErr || claimsErr) {
     return Response.json(
@@ -83,12 +96,12 @@ export async function GET(
     (claimRows ?? []) as unknown as RawSessionClaimRow[]
   );
 
-  // Hidratar en el almacén del servidor para que síntesis y texto completo posteriores
-  // usen un searchId verificado del servidor sin confiar en payloads del cliente.
+  // Hidratar vinculado estrictamente a user.id en el almacén del servidor
   const searchId = await saveServerSearchSessionAsync(
     detail.searchResult,
     detail.fullTextByStudyId,
-    detail.synthesis
+    detail.synthesis,
+    user.id
   );
   detail.searchResult.searchId = searchId;
 
@@ -107,6 +120,14 @@ export async function PATCH(
   }
 
   const { id } = await params;
+  const idCheck = SessionIdSchema.safeParse(id);
+  if (!idCheck.success) {
+    return Response.json(
+      { error: idCheck.error.issues[0]?.message ?? 'ID de sesión inválido.' },
+      { status: 400 }
+    );
+  }
+
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -133,8 +154,17 @@ export async function PATCH(
   }
 
   const { searchId, title } = parsed.data;
-  const serverRecord = await getServerSearchSessionAsync(searchId);
-  if (!serverRecord) {
+  const access = await inspectServerSearchSessionAccessAsync(searchId, user.id);
+  if (access.status === 'forbidden') {
+    return Response.json(
+      {
+        error: 'No tienes permiso para asociar una búsqueda de otro usuario.',
+        code: 'SEARCH_SESSION_FORBIDDEN',
+      },
+      { status: 403 }
+    );
+  }
+  if (access.status === 'not_found') {
     return Response.json(
       {
         error:
@@ -144,6 +174,7 @@ export async function PATCH(
       { status: 404 }
     );
   }
+  const serverRecord = access.record;
 
   const { searchResult, fullTextByStudyId } = serverRecord;
   const synthesis = serverRecord.latestSynthesis;
@@ -177,9 +208,21 @@ export async function PATCH(
     );
   }
 
-  // Sincronizar estudios y afirmaciones
-  await supabase.from('session_studies').delete().eq('session_id', id);
-  await supabase.from('session_claims').delete().eq('session_id', id);
+  // Sincronizar estudios y afirmaciones con comprobación explícita de errores
+  const [{ error: delStudiesErr }, { error: delClaimsErr }] =
+    await Promise.all([
+      supabase.from('session_studies').delete().eq('session_id', id),
+      supabase.from('session_claims').delete().eq('session_id', id),
+    ]);
+
+  if (delStudiesErr || delClaimsErr) {
+    return Response.json(
+      {
+        error: `Error al limpiar registros previos de la sesión: ${delStudiesErr?.message ?? delClaimsErr?.message}`,
+      },
+      { status: 500 }
+    );
+  }
 
   const citationMap = new Map<string, number>();
   if (synthesis) {
@@ -189,37 +232,55 @@ export async function PATCH(
   }
 
   if (searchResult.studies.length > 0) {
-    await supabase.from('session_studies').insert(
-      searchResult.studies.map((study, index) => ({
-        session_id: id,
-        user_id: user.id,
-        study_key: study.id,
-        citation_number: citationMap.get(study.id) ?? null,
-        study_data: study,
-        full_text_sections: fullTextByStudyId[study.id] ?? null,
-        sort_order: index,
-      }))
-    );
+    const { error: insStudiesErr } = await supabase
+      .from('session_studies')
+      .insert(
+        searchResult.studies.map((study, index) => ({
+          session_id: id,
+          user_id: user.id,
+          study_key: study.id,
+          citation_number: citationMap.get(study.id) ?? null,
+          study_data: study,
+          full_text_sections: fullTextByStudyId[study.id] ?? null,
+          sort_order: index,
+        }))
+      );
+
+    if (insStudiesErr) {
+      return Response.json(
+        { error: `Error al actualizar estudios: ${insStudiesErr.message}` },
+        { status: 500 }
+      );
+    }
   }
 
   if (synthesis && synthesis.claims.length > 0) {
-    await supabase.from('session_claims').insert(
-      synthesis.claims.map((claim, index) => ({
-        session_id: id,
-        user_id: user.id,
-        claim_id: claim.claim_id,
-        claim_text: claim.claim_text,
-        supporting_study_ids: claim.supporting_study_ids,
-        contradicting_study_ids: claim.contradicting_study_ids,
-        evidence_relationship: claim.evidence_relationship,
-        source_location: claim.source_location,
-        source_sections: claim.source_sections ?? [],
-        evidence_excerpt: claim.evidence_excerpt ?? null,
-        confidence_or_uncertainty: claim.confidence_or_uncertainty,
-        explanation: claim.explanation,
-        sort_order: index,
-      }))
-    );
+    const { error: insClaimsErr } = await supabase
+      .from('session_claims')
+      .insert(
+        synthesis.claims.map((claim, index) => ({
+          session_id: id,
+          user_id: user.id,
+          claim_id: claim.claim_id,
+          claim_text: claim.claim_text,
+          supporting_study_ids: claim.supporting_study_ids,
+          contradicting_study_ids: claim.contradicting_study_ids,
+          evidence_relationship: claim.evidence_relationship,
+          source_location: claim.source_location,
+          source_sections: claim.source_sections ?? [],
+          evidence_excerpt: claim.evidence_excerpt ?? null,
+          confidence_or_uncertainty: claim.confidence_or_uncertainty,
+          explanation: claim.explanation,
+          sort_order: index,
+        }))
+      );
+
+    if (insClaimsErr) {
+      return Response.json(
+        { error: `Error al actualizar afirmaciones: ${insClaimsErr.message}` },
+        { status: 500 }
+      );
+    }
   }
 
   return Response.json({
@@ -248,6 +309,14 @@ export async function DELETE(
   }
 
   const { id } = await params;
+  const idCheck = SessionIdSchema.safeParse(id);
+  if (!idCheck.success) {
+    return Response.json(
+      { error: idCheck.error.issues[0]?.message ?? 'ID de sesión inválido.' },
+      { status: 400 }
+    );
+  }
+
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -258,15 +327,23 @@ export async function DELETE(
     return Response.json({ error: 'No autenticado.' }, { status: 401 });
   }
 
-  const { error } = await supabase
+  const { data: deletedRows, error } = await supabase
     .from('research_sessions')
     .delete()
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
 
   if (error) {
     return Response.json(
       { error: `No se pudo eliminar la sesión: ${error.message}` },
       { status: 500 }
+    );
+  }
+
+  if (!deletedRows || deletedRows.length === 0) {
+    return Response.json(
+      { error: 'Sesión no encontrada o sin permiso para eliminarla.' },
+      { status: 404 }
     );
   }
 

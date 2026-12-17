@@ -1,5 +1,7 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
+export type RateLimitBackend = 'supabase_rpc' | 'memory_fallback';
+
 interface RateLimitBucket {
   count: number;
   resetAt: number;
@@ -17,6 +19,11 @@ export interface RateLimitResult {
   allowed: boolean;
   remaining: number;
   retryAfterSeconds: number;
+  backend: RateLimitBackend;
+}
+
+export function getRateLimitBackendStatus(): RateLimitBackend {
+  return createSupabaseAdminClient() ? 'supabase_rpc' : 'memory_fallback';
 }
 
 export function getClientIp(request: Request): string {
@@ -52,6 +59,7 @@ export function checkRateLimit(
       allowed: true,
       remaining: Math.max(0, limit - 1),
       retryAfterSeconds: Math.ceil(windowMs / 1000),
+      backend: 'memory_fallback',
     };
   }
 
@@ -60,6 +68,7 @@ export function checkRateLimit(
       allowed: false,
       remaining: 0,
       retryAfterSeconds: Math.max(1, Math.ceil((current.resetAt - now) / 1000)),
+      backend: 'memory_fallback',
     };
   }
 
@@ -68,12 +77,20 @@ export function checkRateLimit(
     allowed: true,
     remaining: Math.max(0, limit - current.count),
     retryAfterSeconds: Math.max(1, Math.ceil((current.resetAt - now) / 1000)),
+    backend: 'memory_fallback',
   };
 }
 
+interface ConsumeRateLimitRpcRow {
+  allowed: boolean;
+  remaining: number;
+  retry_after_seconds: number;
+}
+
 /**
- * Rate limiter compartido multi-instancia usando Supabase `public.api_rate_limits`
- * cuando SUPABASE_SERVICE_ROLE_KEY está disponible; de lo contrario, usa memoria local.
+ * Rate limiter compartido multi-instancia usando la función RPC atómica
+ * `public.consume_api_rate_limit` en Supabase cuando SUPABASE_SERVICE_ROLE_KEY
+ * está disponible; de lo contrario, usa `memory_fallback`.
  */
 export async function checkRateLimitAsync(
   key: string,
@@ -86,49 +103,29 @@ export async function checkRateLimitAsync(
   }
 
   try {
-    const now = Date.now();
-    const { data: row, error } = await admin
-      .from('api_rate_limits')
-      .select('bucket_key, count, reset_at')
-      .eq('bucket_key', key)
-      .maybeSingle();
+    const { data, error } = await admin.rpc('consume_api_rate_limit', {
+      p_bucket_key: key,
+      p_limit: limit,
+      p_window_ms: windowMs,
+    });
 
     if (error) {
-      return checkRateLimit(key, limit, windowMs, now);
+      return checkRateLimit(key, limit, windowMs);
     }
 
-    const resetMs = row?.reset_at ? new Date(row.reset_at).getTime() : 0;
-    if (!row || resetMs <= now) {
-      const nextReset = new Date(now + windowMs).toISOString();
-      await admin.from('api_rate_limits').upsert({
-        bucket_key: key,
-        count: 1,
-        reset_at: nextReset,
-      });
-      return {
-        allowed: true,
-        remaining: Math.max(0, limit - 1),
-        retryAfterSeconds: Math.ceil(windowMs / 1000),
-      };
-    }
+    const row = Array.isArray(data)
+      ? (data[0] as ConsumeRateLimitRpcRow | undefined)
+      : (data as ConsumeRateLimitRpcRow | null);
 
-    if (row.count >= limit) {
-      return {
-        allowed: false,
-        remaining: 0,
-        retryAfterSeconds: Math.max(1, Math.ceil((resetMs - now) / 1000)),
-      };
+    if (!row || typeof row.allowed !== 'boolean') {
+      return checkRateLimit(key, limit, windowMs);
     }
-
-    await admin
-      .from('api_rate_limits')
-      .update({ count: row.count + 1 })
-      .eq('bucket_key', key);
 
     return {
-      allowed: true,
-      remaining: Math.max(0, limit - (row.count + 1)),
-      retryAfterSeconds: Math.max(1, Math.ceil((resetMs - now) / 1000)),
+      allowed: row.allowed,
+      remaining: Math.max(0, Number(row.remaining ?? 0)),
+      retryAfterSeconds: Math.max(1, Number(row.retry_after_seconds ?? 1)),
+      backend: 'supabase_rpc',
     };
   } catch {
     return checkRateLimit(key, limit, windowMs);

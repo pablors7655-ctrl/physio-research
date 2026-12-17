@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { fetchVerifiedEuropePmcFullText } from '@/lib/retrieval/full-text';
 import {
   attachFullTextToServerSearchAsync,
-  getServerSearchSessionAsync,
+  inspectServerSearchSessionAccessAsync,
 } from '@/lib/search/session-store';
 import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
+import { getOptionalAuthenticatedUserId } from '@/lib/supabase/server';
 
 const FullTextRequestSchema = z.object({
   searchId: z
@@ -14,8 +15,12 @@ const FullTextRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const authenticatedUserId = await getOptionalAuthenticatedUserId();
   const clientIp = getClientIp(request);
-  const rate = await checkRateLimitAsync(`fulltext:${clientIp}`, 20, 60_000);
+  const rateKey = authenticatedUserId
+    ? `fulltext:user:${authenticatedUserId}`
+    : `fulltext:${clientIp}`;
+  const rate = await checkRateLimitAsync(rateKey, 20, 60_000);
   if (!rate.allowed) {
     return Response.json(
       {
@@ -52,8 +57,20 @@ export async function POST(request: Request) {
   }
 
   const { searchId, studyId } = parsed.data;
-  const serverRecord = await getServerSearchSessionAsync(searchId);
-  if (!serverRecord) {
+  const access = await inspectServerSearchSessionAccessAsync(
+    searchId,
+    authenticatedUserId
+  );
+  if (access.status === 'forbidden') {
+    return Response.json(
+      {
+        error: 'No tienes permiso para acceder a esta búsqueda de otro usuario.',
+        code: 'SEARCH_SESSION_FORBIDDEN',
+      },
+      { status: 403 }
+    );
+  }
+  if (access.status === 'not_found') {
     return Response.json(
       {
         error:
@@ -63,6 +80,7 @@ export async function POST(request: Request) {
       { status: 404 }
     );
   }
+  const serverRecord = access.record;
 
   const study = serverRecord.searchResult.studies.find((s) => s.id === studyId);
   if (!study) {
@@ -96,7 +114,8 @@ export async function POST(request: Request) {
     searchId,
     studyId,
     result.sections,
-    result.provenance
+    result.provenance,
+    authenticatedUserId
   );
 
   if (result.provenance.status === 'not_accessible') {

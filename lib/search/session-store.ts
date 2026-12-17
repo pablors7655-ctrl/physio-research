@@ -14,12 +14,18 @@ import type {
 
 export interface ServerSearchRecord {
   searchId: string;
+  ownerUserId: string | null;
   searchResult: SearchResponsePayload;
   fullTextByStudyId: Record<string, FullTextSection[]>;
   latestSynthesis: SynthesisResponsePayload | null;
   createdAt: number;
   expiresAt: number;
 }
+
+export type ServerSearchAccessResult =
+  | { status: 'ok'; record: ServerSearchRecord }
+  | { status: 'not_found' }
+  | { status: 'forbidden' };
 
 const SEARCH_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas
 const MAX_STORED_SEARCHES = 200;
@@ -48,12 +54,23 @@ function pruneExpired(now = Date.now()) {
   }
 }
 
+function isAuthorizedForRecord(
+  entry: ServerSearchRecord,
+  requesterUserId?: string | null
+): boolean {
+  if (entry.ownerUserId === null) {
+    return true;
+  }
+  return Boolean(requesterUserId && requesterUserId === entry.ownerUserId);
+}
+
 function buildSanitizedRecord(
   searchId: string,
   payload: SearchResponsePayload,
   initialFullText: Record<string, FullTextSection[]> = {},
   initialSynthesis: SynthesisResponsePayload | null = null,
-  now = Date.now()
+  now = Date.now(),
+  ownerUserId: string | null = null
 ): ServerSearchRecord {
   const storedPayload: SearchResponsePayload = structuredClone({
     ...payload,
@@ -78,6 +95,7 @@ function buildSanitizedRecord(
 
   return {
     searchId,
+    ownerUserId,
     searchResult: storedPayload,
     fullTextByStudyId: clonedFullText,
     latestSynthesis: initialSynthesis ? structuredClone(initialSynthesis) : null,
@@ -89,7 +107,8 @@ function buildSanitizedRecord(
 export function saveServerSearchSession(
   payload: SearchResponsePayload,
   initialFullText: Record<string, FullTextSection[]> = {},
-  initialSynthesis: SynthesisResponsePayload | null = null
+  initialSynthesis: SynthesisResponsePayload | null = null,
+  ownerUserId: string | null = null
 ): string {
   const now = Date.now();
   pruneExpired(now);
@@ -99,20 +118,25 @@ export function saveServerSearchSession(
     payload,
     initialFullText,
     initialSynthesis,
-    now
+    now,
+    ownerUserId
   );
   store.set(searchId, record);
   return searchId;
 }
 
 export function getServerSearchSession(
-  searchId: string
+  searchId: string,
+  requesterUserId?: string | null
 ): ServerSearchRecord | null {
   const now = Date.now();
   pruneExpired(now);
   const entry = store.get(searchId);
   if (!entry || entry.expiresAt <= now) {
     store.delete(searchId);
+    return null;
+  }
+  if (!isAuthorizedForRecord(entry, requesterUserId)) {
     return null;
   }
   return entry;
@@ -122,9 +146,10 @@ export function attachFullTextToServerSearch(
   searchId: string,
   studyId: string,
   sections: FullTextSection[],
-  provenance?: FullTextProvenance
+  provenance?: FullTextProvenance,
+  requesterUserId?: string | null
 ): NormalizedStudy | null {
-  const entry = getServerSearchSession(searchId);
+  const entry = getServerSearchSession(searchId, requesterUserId);
   if (!entry) return null;
 
   const target = entry.searchResult.studies.find((s) => s.id === studyId);
@@ -154,9 +179,10 @@ export function attachFullTextToServerSearch(
 
 export function attachSynthesisToServerSearch(
   searchId: string,
-  synthesis: SynthesisResponsePayload
+  synthesis: SynthesisResponsePayload,
+  requesterUserId?: string | null
 ): boolean {
-  const entry = getServerSearchSession(searchId);
+  const entry = getServerSearchSession(searchId, requesterUserId);
   if (!entry) return false;
 
   entry.latestSynthesis = structuredClone(synthesis);
@@ -164,7 +190,9 @@ export function attachSynthesisToServerSearch(
 }
 
 async function getDbStoreClient(): Promise<{
-  client: NonNullable<ReturnType<typeof createSupabaseAdminClient>> | Awaited<ReturnType<typeof createSupabaseServerClient>>;
+  client:
+    | NonNullable<ReturnType<typeof createSupabaseAdminClient>>
+    | Awaited<ReturnType<typeof createSupabaseServerClient>>;
   userId: string | null;
 } | null> {
   const admin = createSupabaseAdminClient();
@@ -196,22 +224,27 @@ async function getDbStoreClient(): Promise<{
 export async function saveServerSearchSessionAsync(
   payload: SearchResponsePayload,
   initialFullText: Record<string, FullTextSection[]> = {},
-  initialSynthesis: SynthesisResponsePayload | null = null
+  initialSynthesis: SynthesisResponsePayload | null = null,
+  ownerUserId?: string | null
 ): Promise<string> {
+  const db = await getDbStoreClient();
+  const resolvedOwner =
+    ownerUserId !== undefined ? ownerUserId : (db?.userId ?? null);
+
   const searchId = saveServerSearchSession(
     payload,
     initialFullText,
-    initialSynthesis
+    initialSynthesis,
+    resolvedOwner
   );
   const record = store.get(searchId);
   if (!record) return searchId;
 
-  const db = await getDbStoreClient();
   if (db) {
     try {
       await db.client.from('ephemeral_search_sessions').insert({
         search_id: searchId,
-        user_id: db.userId,
+        user_id: resolvedOwner,
         payload: record.searchResult,
         full_text_by_study_id: record.fullTextByStudyId,
         latest_synthesis: record.latestSynthesis,
@@ -225,25 +258,41 @@ export async function saveServerSearchSessionAsync(
   return searchId;
 }
 
-export async function getServerSearchSessionAsync(
-  searchId: string
-): Promise<ServerSearchRecord | null> {
-  const local = getServerSearchSession(searchId);
-  if (local) return local;
+export async function inspectServerSearchSessionAccessAsync(
+  searchId: string,
+  requesterUserId?: string | null
+): Promise<ServerSearchAccessResult> {
+  const now = Date.now();
+  pruneExpired(now);
+
+  const localRaw = store.get(searchId);
+  if (localRaw) {
+    if (localRaw.expiresAt <= now) {
+      store.delete(searchId);
+      return { status: 'not_found' };
+    }
+    if (!isAuthorizedForRecord(localRaw, requesterUserId)) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'ok', record: localRaw };
+  }
 
   const db = await getDbStoreClient();
-  if (!db) return null;
+  if (!db) return { status: 'not_found' };
+
+  const effectiveRequester =
+    requesterUserId !== undefined ? requesterUserId : db.userId;
 
   try {
     const { data, error } = await db.client
       .from('ephemeral_search_sessions')
       .select(
-        'search_id, payload, full_text_by_study_id, latest_synthesis, created_at, expires_at'
+        'search_id, user_id, payload, full_text_by_study_id, latest_synthesis, created_at, expires_at'
       )
       .eq('search_id', searchId)
       .maybeSingle();
 
-    if (error || !data) return null;
+    if (error || !data) return { status: 'not_found' };
 
     const expiresAt = new Date(data.expires_at as string).getTime();
     if (expiresAt <= Date.now()) {
@@ -251,37 +300,60 @@ export async function getServerSearchSessionAsync(
         .from('ephemeral_search_sessions')
         .delete()
         .eq('search_id', searchId);
-      return null;
+      return { status: 'not_found' };
     }
 
+    const rowOwnerId = (data.user_id as string | null) ?? null;
     const rehydrated = buildSanitizedRecord(
       searchId,
       data.payload as SearchResponsePayload,
       (data.full_text_by_study_id as Record<string, FullTextSection[]>) ?? {},
       (data.latest_synthesis as SynthesisResponsePayload | null) ?? null,
-      new Date(data.created_at as string).getTime()
+      new Date(data.created_at as string).getTime(),
+      rowOwnerId
     );
     rehydrated.expiresAt = expiresAt;
     store.set(searchId, rehydrated);
-    return rehydrated;
+
+    if (!isAuthorizedForRecord(rehydrated, effectiveRequester)) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'ok', record: rehydrated };
   } catch {
-    return null;
+    return { status: 'not_found' };
   }
+}
+
+export async function getServerSearchSessionAsync(
+  searchId: string,
+  requesterUserId?: string | null
+): Promise<ServerSearchRecord | null> {
+  const access = await inspectServerSearchSessionAccessAsync(
+    searchId,
+    requesterUserId
+  );
+  return access.status === 'ok' ? access.record : null;
 }
 
 export async function attachFullTextToServerSearchAsync(
   searchId: string,
   studyId: string,
   sections: FullTextSection[],
-  provenance?: FullTextProvenance
+  provenance?: FullTextProvenance,
+  requesterUserId?: string | null
 ): Promise<NormalizedStudy | null> {
-  // Asegurar que la sesión está hidratada si vino de otra instancia
-  await getServerSearchSessionAsync(searchId);
+  const access = await inspectServerSearchSessionAccessAsync(
+    searchId,
+    requesterUserId
+  );
+  if (access.status !== 'ok') return null;
+
   const updatedStudy = attachFullTextToServerSearch(
     searchId,
     studyId,
     sections,
-    provenance
+    provenance,
+    access.record.ownerUserId
   );
   if (!updatedStudy) return null;
 
@@ -306,10 +378,20 @@ export async function attachFullTextToServerSearchAsync(
 
 export async function attachSynthesisToServerSearchAsync(
   searchId: string,
-  synthesis: SynthesisResponsePayload
+  synthesis: SynthesisResponsePayload,
+  requesterUserId?: string | null
 ): Promise<boolean> {
-  await getServerSearchSessionAsync(searchId);
-  const ok = attachSynthesisToServerSearch(searchId, synthesis);
+  const access = await inspectServerSearchSessionAccessAsync(
+    searchId,
+    requesterUserId
+  );
+  if (access.status !== 'ok') return false;
+
+  const ok = attachSynthesisToServerSearch(
+    searchId,
+    synthesis,
+    access.record.ownerUserId
+  );
   if (!ok) return false;
 
   const db = await getDbStoreClient();

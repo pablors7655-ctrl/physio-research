@@ -1,7 +1,21 @@
 import { createServerClient } from '@supabase/ssr';
 import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
-import { getSupabaseConfig } from '@/lib/supabase/config';
+import { getSupabaseConfig, isSupabaseConfigured } from '@/lib/supabase/config';
+
+export async function getOptionalAuthenticatedUserId(): Promise<string | null> {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    return user?.id ?? null;
+  } catch {
+    // Sin contexto de cookies HTTP en pruebas unitarias directas
+    return null;
+  }
+}
 
 export async function createSupabaseServerClient() {
   const config = getSupabaseConfig();
