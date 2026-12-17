@@ -1,5 +1,14 @@
 import { XMLParser } from 'fast-xml-parser';
+import {
+  buildResolutionCacheKey,
+  getCachedFullTextByPmcid,
+  getCachedIdResolution,
+  normalizePmcidKey,
+  setCachedFullTextByPmcid,
+  setCachedIdResolution,
+} from '@/lib/retrieval/full-text-cache';
 import type {
+  FullTextFetchAttemptLog,
   FullTextProvenance,
   FullTextRetrievalStatus,
   FullTextSection,
@@ -8,6 +17,168 @@ import type {
 } from '@/lib/types';
 
 const EUROPE_PMC_REST = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
+const NCBI_EFETCH_PMC = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi';
+
+export interface ResilientFetchOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeRetryDelayMs(
+  attempt: number,
+  baseDelayMs: number,
+  maxDelayMs: number,
+  retryAfterHeader?: string | null
+): number {
+  if (baseDelayMs <= 0) return 0;
+  if (retryAfterHeader) {
+    const secs = Number(retryAfterHeader.trim());
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(maxDelayMs, Math.round(secs * 1000));
+    }
+  }
+  const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.max(0, attempt - 1));
+  const jitter = Math.floor(Math.random() * Math.max(10, Math.round(baseDelayMs * 0.4)));
+  return Math.min(maxDelayMs, exp + jitter);
+}
+
+async function fetchTextWithResilientRetry(
+  provider: 'europe_pmc_search' | 'europe_pmc_xml' | 'ncbi_pmc_efetch',
+  url: string,
+  accept: string,
+  options?: ResilientFetchOptions & { logUrl?: string }
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  transient: boolean;
+  timedOut?: boolean;
+  text?: string;
+  errorMessage?: string;
+  logs: FullTextFetchAttemptLog[];
+}> {
+  const timeoutMs = Math.max(500, options?.timeoutMs ?? 12000);
+  const maxRetries = Math.max(0, options?.maxRetries ?? 1);
+  const baseDelayMs = Math.max(0, options?.retryBaseDelayMs ?? 300);
+  const maxDelayMs = Math.max(baseDelayMs, options?.retryMaxDelayMs ?? 3000);
+  const displayUrl = options?.logUrl ?? url;
+  const logs: FullTextFetchAttemptLog[] = [];
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    const started = Date.now();
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: accept },
+        cache: 'no-store',
+      });
+      const durationMs = Date.now() - started;
+
+      if (res.ok) {
+        const text = await res.text();
+        logs.push({
+          provider,
+          url: displayUrl,
+          attempt,
+          statusCode: res.status,
+          durationMs,
+          outcome: 'success',
+        });
+        return {
+          ok: true,
+          statusCode: res.status,
+          transient: false,
+          text,
+          logs,
+        };
+      }
+
+      const isTransient = res.status === 429 || res.status >= 500;
+      const outcome: FullTextFetchAttemptLog['outcome'] =
+        res.status === 429
+          ? 'rate_limited'
+          : res.status === 404
+            ? 'not_found'
+            : res.status >= 500
+              ? 'server_error'
+              : 'network_error';
+      const detail = `HTTP ${res.status}`;
+      logs.push({
+        provider,
+        url: displayUrl,
+        attempt,
+        statusCode: res.status,
+        durationMs,
+        outcome,
+        detail,
+      });
+
+      if (isTransient && attempt <= maxRetries) {
+        const delayMs = computeRetryDelayMs(
+          attempt,
+          baseDelayMs,
+          maxDelayMs,
+          res.headers.get('Retry-After')
+        );
+        await sleep(delayMs);
+        continue;
+      }
+
+      return {
+        ok: false,
+        statusCode: res.status,
+        transient: isTransient,
+        errorMessage: detail,
+        logs,
+      };
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      const message = err instanceof Error ? err.message : String(err);
+      const errName = err instanceof Error ? err.name : '';
+      const timedOut =
+        errName === 'TimeoutError' ||
+        errName === 'AbortError' ||
+        /timeout|abort|timed out/i.test(message);
+
+      logs.push({
+        provider,
+        url: displayUrl,
+        attempt,
+        timedOut,
+        durationMs,
+        outcome: timedOut ? 'timeout' : 'network_error',
+        detail: message,
+      });
+
+      if (attempt <= maxRetries) {
+        const delayMs = computeRetryDelayMs(attempt, baseDelayMs, maxDelayMs);
+        await sleep(delayMs);
+        continue;
+      }
+
+      return {
+        ok: false,
+        transient: true,
+        timedOut,
+        errorMessage: message,
+        logs,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    transient: true,
+    errorMessage: 'Se agotaron los reintentos de recuperación.',
+    logs,
+  };
+}
 
 const jatsParser = new XMLParser({
   ignoreAttributes: false,
@@ -209,27 +380,35 @@ export function computeTitleOverlapSimilarity(a: string, b: string): number {
 }
 
 export function parseJatsFullTextXml(xml: string): ParsedJatsArticle {
-  const parsed = jatsParser.parse(xml) as {
-    article?: {
-      front?: {
-        'article-meta'?: {
-          'article-id'?: Array<Record<string, unknown>>;
-          'title-group'?: {
-            'article-title'?: unknown;
-          };
+  type JatsArticleShape = {
+    front?: {
+      'article-meta'?: {
+        'article-id'?: Array<Record<string, unknown>>;
+        'title-group'?: {
+          'article-title'?: unknown;
         };
       };
-      body?: {
-        sec?: Array<Record<string, unknown>>;
-        'table-wrap'?: Array<Record<string, unknown>>;
-      };
-      'floats-group'?: {
-        'table-wrap'?: Array<Record<string, unknown>>;
-      };
+    };
+    body?: {
+      sec?: Array<Record<string, unknown>>;
+      'table-wrap'?: Array<Record<string, unknown>>;
+    };
+    'floats-group'?: {
+      'table-wrap'?: Array<Record<string, unknown>>;
     };
   };
 
-  const articleMeta = parsed.article?.front?.['article-meta'];
+  const parsed = jatsParser.parse(xml) as {
+    article?: JatsArticleShape | JatsArticleShape[];
+    'pmc-articleset'?: {
+      article?: JatsArticleShape | JatsArticleShape[];
+    };
+  };
+
+  const rawArticle = parsed.article ?? parsed['pmc-articleset']?.article;
+  const article = Array.isArray(rawArticle) ? rawArticle[0] : rawArticle;
+
+  const articleMeta = article?.front?.['article-meta'];
   const idNodes = articleMeta?.['article-id'] ?? [];
 
   let pmcid: string | null = null;
@@ -241,7 +420,7 @@ export function parseJatsFullTextXml(xml: string): ParsedJatsArticle {
     const rawVal = cleanText(extractText(node));
     if (!rawVal) continue;
 
-    if ((idType === 'pmc' || idType === 'pmcid') && !pmcid) {
+    if ((idType === 'pmc' || idType === 'pmcid' || idType === 'pmc-uid') && !pmcid) {
       pmcid = /^PMC/i.test(rawVal)
         ? rawVal.toUpperCase()
         : `PMC${rawVal.replace(/\D/g, '')}`;
@@ -261,10 +440,10 @@ export function parseJatsFullTextXml(xml: string): ParsedJatsArticle {
   const sections: FullTextSection[] = [];
   const tableCounter = { count: 0 };
 
-  const rootSections = parsed.article?.body?.sec ?? [];
+  const rootSections = article?.body?.sec ?? [];
   collectSectionsAndTables(rootSections, sections, tableCounter);
 
-  const directBodyTables = parsed.article?.body?.['table-wrap'] ?? [];
+  const directBodyTables = article?.body?.['table-wrap'] ?? [];
   for (const tw of directBodyTables) {
     const tableSection = formatTableWrap(tw, tableCounter.count);
     if (tableSection) {
@@ -273,7 +452,7 @@ export function parseJatsFullTextXml(xml: string): ParsedJatsArticle {
     }
   }
 
-  const floatTables = parsed.article?.['floats-group']?.['table-wrap'] ?? [];
+  const floatTables = article?.['floats-group']?.['table-wrap'] ?? [];
   for (const tw of floatTables) {
     const tableSection = formatTableWrap(tw, tableCounter.count);
     if (tableSection) {
@@ -385,55 +564,145 @@ function evaluateExtractedCompleteness(
   return 'full_text_partial';
 }
 
+function normalizeDoiClean(doi: string): string {
+  return doi
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
+}
+
+function buildSafeNcbiPmcEfetchUrl(pmcid: string): {
+  fetchUrl: string;
+  safeUrl: string;
+} {
+  const email = process.env.NCBI_CONTACT_EMAIL ?? 'contact@physioresearch.local';
+  const apiKey = process.env.NCBI_API_KEY?.trim();
+  const safeUrl = `${NCBI_EFETCH_PMC}?db=pmc&id=${encodeURIComponent(pmcid)}&retmode=xml&tool=PhysioResearch&email=${encodeURIComponent(email)}`;
+  const fetchUrl = apiKey
+    ? `${safeUrl}&api_key=${encodeURIComponent(apiKey)}`
+    : safeUrl;
+  return { fetchUrl, safeUrl };
+}
+
+function normalizeFetchOptions(
+  timeoutMsOrOptions?: number | ResilientFetchOptions
+): Required<ResilientFetchOptions> {
+  if (typeof timeoutMsOrOptions === 'number') {
+    return {
+      timeoutMs: timeoutMsOrOptions,
+      maxRetries: 1,
+      retryBaseDelayMs: 250,
+      retryMaxDelayMs: 2500,
+    };
+  }
+  return {
+    timeoutMs: timeoutMsOrOptions?.timeoutMs ?? 12000,
+    maxRetries: timeoutMsOrOptions?.maxRetries ?? 1,
+    retryBaseDelayMs: timeoutMsOrOptions?.retryBaseDelayMs ?? 250,
+    retryMaxDelayMs: timeoutMsOrOptions?.retryMaxDelayMs ?? 2500,
+  };
+}
+
 export async function resolveLegalOpenAccessPmcid(
   study: Pick<NormalizedStudy, 'pmcid' | 'pmid' | 'doi' | 'openAccess'>,
-  timeoutMs = 8000
+  timeoutMsOrOptions: number | ResilientFetchOptions = 8000
 ): Promise<{
   pmcid: string | null;
   source: 'europe_pmc' | 'pmc_resolved' | 'none';
   isConfirmedOpenAccess: boolean;
+  transientError?: boolean;
+  cacheHit?: boolean;
+  attemptsLog: FullTextFetchAttemptLog[];
   reason?: string;
 }> {
+  const opts = normalizeFetchOptions(timeoutMsOrOptions);
+  const attemptsLog: FullTextFetchAttemptLog[] = [];
+  const cacheKey = buildResolutionCacheKey(study);
+
+  // Prioridad 1: PMCID confirmado + bandera Open Access ya verificada (0 peticiones extra)
   if (study.pmcid && /^PMC\d+$/i.test(study.pmcid.trim())) {
-    const cleanPmcid = study.pmcid.trim().toUpperCase();
-    // Si la fuente es PubMed (solo pmcOpenAccess sin isOpenAccess confirmado) o si ya está confirmado:
+    const cleanPmcid = normalizePmcidKey(study.pmcid);
     if (study.openAccess.isOpenAccess) {
       return {
         pmcid: cleanPmcid,
         source: 'europe_pmc',
         isConfirmedOpenAccess: true,
+        attemptsLog,
       };
     }
 
-    // Comprobar en Europe PMC si ese PMCID tiene isOpenAccess === 'Y'
-    try {
-      const checkUrl = `${EUROPE_PMC_REST}/search?query=${encodeURIComponent(`PMCID:${cleanPmcid}`)}&format=json&pageSize=1`;
-      const res = await fetch(checkUrl, {
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
+    const cachedRes = getCachedIdResolution(study);
+    if (cachedRes) {
+      attemptsLog.push({
+        provider: 'cache',
+        attempt: 1,
+        durationMs: 0,
+        outcome: 'cache_hit',
+        detail: `Resolución en caché para ${cleanPmcid}: ${cachedRes.status}`,
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
+      return {
+        pmcid: cachedRes.pmcid,
+        source: cachedRes.status === 'resolved_oa' ? 'pmc_resolved' : 'none',
+        isConfirmedOpenAccess: cachedRes.status === 'resolved_oa',
+        cacheHit: true,
+        attemptsLog,
+        reason: cachedRes.reason,
+      };
+    }
+
+    // Prioridad 2: comprobar en Europe PMC si ese PMCID tiene isOpenAccess === 'Y'
+    const checkUrl = `${EUROPE_PMC_REST}/search?query=${encodeURIComponent(`PMCID:${cleanPmcid}`)}&format=json&pageSize=1`;
+    const checkRes = await fetchTextWithResilientRetry(
+      'europe_pmc_search',
+      checkUrl,
+      'application/json',
+      {
+        ...opts,
+        timeoutMs: Math.min(opts.timeoutMs, 8000),
+      }
+    );
+    attemptsLog.push(...checkRes.logs);
+
+    if (checkRes.ok && checkRes.text) {
+      try {
+        const data = JSON.parse(checkRes.text) as {
           resultList?: { result?: Array<{ isOpenAccess?: string; pmcid?: string }> };
         };
         const hit = data.resultList?.result?.[0];
         if (hit?.isOpenAccess === 'Y') {
+          if (cacheKey) {
+            setCachedIdResolution({
+              key: cacheKey,
+              status: 'resolved_oa',
+              pmcid: cleanPmcid,
+            });
+          }
           return {
             pmcid: cleanPmcid,
             source: 'pmc_resolved',
             isConfirmedOpenAccess: true,
+            attemptsLog,
           };
+        }
+        const reason = `El depósito ${cleanPmcid} no figura con licencia Open Access (isOpenAccess=Y) en Europe PMC para descarga XML.`;
+        if (cacheKey) {
+          setCachedIdResolution({
+            key: cacheKey,
+            status: 'not_accessible',
+            pmcid: cleanPmcid,
+            reason,
+          });
         }
         return {
           pmcid: cleanPmcid,
           source: 'none',
           isConfirmedOpenAccess: false,
-          reason: `El depósito ${cleanPmcid} no figura con licencia Open Access (isOpenAccess=Y) en Europe PMC para descarga XML.`,
+          attemptsLog,
+          reason,
         };
+      } catch {
+        // Fallback controlado si vino con pmcOpenAccess
       }
-    } catch {
-      // Si falla la comprobación pero venía con pmcOpenAccess, permitir intento controlado de /fullTextXML que validará HTTP status
     }
 
     if (study.openAccess.pmcOpenAccess) {
@@ -441,20 +710,47 @@ export async function resolveLegalOpenAccessPmcid(
         pmcid: cleanPmcid,
         source: 'europe_pmc',
         isConfirmedOpenAccess: true,
+        attemptsLog,
+      };
+    }
+
+    if (checkRes.transient) {
+      return {
+        pmcid: cleanPmcid,
+        source: 'none',
+        isConfirmedOpenAccess: false,
+        transientError: true,
+        attemptsLog,
+        reason: `Error temporal al verificar licencia OA de ${cleanPmcid} en Europe PMC (${checkRes.errorMessage ?? 'error transitorio'}).`,
       };
     }
   }
 
-  // Intentar resolución legal por PMID o DOI en Europe PMC REST
+  const cachedRes = getCachedIdResolution(study);
+  if (cachedRes) {
+    attemptsLog.push({
+      provider: 'cache',
+      attempt: 1,
+      durationMs: 0,
+      outcome: 'cache_hit',
+      detail: `Resolución previa en caché (${cachedRes.status})`,
+    });
+    return {
+      pmcid: cachedRes.pmcid,
+      source: cachedRes.status === 'resolved_oa' ? 'pmc_resolved' : 'none',
+      isConfirmedOpenAccess: cachedRes.status === 'resolved_oa',
+      cacheHit: true,
+      attemptsLog,
+      reason: cachedRes.reason,
+    };
+  }
+
+  // Prioridad 3: resolución legal por PMID o DOI en Europe PMC REST
   let query: string | null = null;
   if (study.pmid) {
     query = `EXT_ID:${study.pmid.trim()} AND SRC:MED`;
   } else if (study.doi) {
-    const cleanDoi = study.doi
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '');
-    query = `DOI:"${cleanDoi}"`;
+    query = `DOI:"${normalizeDoiClean(study.doi)}"`;
   }
 
   if (!query) {
@@ -462,28 +758,38 @@ export async function resolveLegalOpenAccessPmcid(
       pmcid: null,
       source: 'none',
       isConfirmedOpenAccess: false,
+      attemptsLog,
       reason: 'El estudio no dispone de PMCID, PMID ni DOI para verificar acceso abierto legal.',
     };
   }
 
-  try {
-    const url = `${EUROPE_PMC_REST}/search?query=${encodeURIComponent(query)}&format=json&pageSize=1`;
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    });
-
-    if (!res.ok) {
-      return {
-        pmcid: null,
-        source: 'none',
-        isConfirmedOpenAccess: false,
-        reason: `Error HTTP ${res.status} al verificar disponibilidad OA en Europe PMC.`,
-      };
+  const url = `${EUROPE_PMC_REST}/search?query=${encodeURIComponent(query)}&format=json&pageSize=1`;
+  const searchRes = await fetchTextWithResilientRetry(
+    'europe_pmc_search',
+    url,
+    'application/json',
+    {
+      ...opts,
+      timeoutMs: Math.min(opts.timeoutMs, 8000),
     }
+  );
+  attemptsLog.push(...searchRes.logs);
 
-    const data = (await res.json()) as {
+  if (!searchRes.ok || !searchRes.text) {
+    return {
+      pmcid: null,
+      source: 'none',
+      isConfirmedOpenAccess: false,
+      transientError: searchRes.transient,
+      attemptsLog,
+      reason: searchRes.transient
+        ? `Error temporal al verificar disponibilidad OA en Europe PMC (${searchRes.errorMessage ?? 'timeout/red'}).`
+        : `Error ${searchRes.errorMessage ?? 'HTTP'} al verificar disponibilidad OA en Europe PMC.`,
+    };
+  }
+
+  try {
+    const data = JSON.parse(searchRes.text) as {
       resultList?: {
         result?: Array<{ pmcid?: string; isOpenAccess?: string; inPMC?: string }>;
       };
@@ -491,49 +797,141 @@ export async function resolveLegalOpenAccessPmcid(
     const hit = data.resultList?.result?.[0];
 
     if (hit?.pmcid && hit.isOpenAccess === 'Y') {
+      const resolvedPmcid = normalizePmcidKey(hit.pmcid);
+      if (cacheKey) {
+        setCachedIdResolution({
+          key: cacheKey,
+          status: 'resolved_oa',
+          pmcid: resolvedPmcid,
+        });
+      }
       return {
-        pmcid: hit.pmcid.toUpperCase(),
+        pmcid: resolvedPmcid,
         source: 'pmc_resolved',
         isConfirmedOpenAccess: true,
+        attemptsLog,
       };
     }
 
+    const foundPmcid = hit?.pmcid ? normalizePmcidKey(hit.pmcid) : null;
+    const reason = foundPmcid
+      ? `Europe PMC no confirma isOpenAccess=Y para ${foundPmcid}.`
+      : 'Sin PMCID Open Access disponible en Europe PMC.';
+
+    if (cacheKey) {
+      setCachedIdResolution({
+        key: cacheKey,
+        status: 'not_accessible',
+        pmcid: foundPmcid,
+        reason,
+      });
+    }
+
     return {
-      pmcid: hit?.pmcid?.toUpperCase() ?? null,
+      pmcid: foundPmcid,
       source: 'none',
       isConfirmedOpenAccess: false,
-      reason: hit?.pmcid
-        ? `Europe PMC no confirma isOpenAccess=Y para ${hit.pmcid.toUpperCase()}.`
-        : 'Sin PMCID Open Access disponible en Europe PMC.',
+      attemptsLog,
+      reason,
     };
   } catch (err) {
     return {
       pmcid: null,
       source: 'none',
       isConfirmedOpenAccess: false,
+      transientError: true,
+      attemptsLog,
       reason:
         err instanceof Error
-          ? `Error de red al verificar Open Access en Europe PMC: ${err.message}`
-          : 'No se pudo verificar disponibilidad OA en Europe PMC.',
+          ? `Respuesta JSON inesperada al verificar OA en Europe PMC: ${err.message}`
+          : 'No se pudo interpretar la respuesta OA de Europe PMC.',
     };
   }
 }
 
+function buildFinalSuccessResult(
+  study: Pick<NormalizedStudy, 'id' | 'title' | 'pmid' | 'pmcid' | 'doi' | 'openAccess'>,
+  parsed: ParsedJatsArticle,
+  identity: { identityVerified: boolean; titleSimilarity: number },
+  cleanPmcid: string,
+  source: 'europe_pmc' | 'pmc_resolved' | 'ncbi_pmc',
+  url: string,
+  retrievedAt: string,
+  attemptsLog: FullTextFetchAttemptLog[],
+  resolvedViaFallback: boolean
+): { sections: FullTextSection[]; provenance: FullTextProvenance } {
+  const tableCount = parsed.sections.filter((s) => s.kind === 'table').length;
+  const status = evaluateExtractedCompleteness(parsed.sections);
+  const resolvedPmcid = parsed.pmcid ?? cleanPmcid;
+
+  const provenance: FullTextProvenance = {
+    status,
+    source,
+    url,
+    pmcid: resolvedPmcid,
+    verifiedIds: {
+      pmcid: resolvedPmcid,
+      pmid: parsed.pmid,
+      doi: parsed.doi,
+      titleSimilarity: Number(identity.titleSimilarity.toFixed(2)),
+      identityVerified: true,
+    },
+    sectionCount: parsed.sections.length,
+    tableCount,
+    retrievedAt,
+    resolvedViaFallback,
+    cacheHit: false,
+    attemptsLog,
+    ...(status === 'full_text_partial'
+      ? {
+          failureReason:
+            'Texto completo recuperado parcialmente (faltan secciones de Métodos o Resultados completos en el XML).',
+        }
+      : {}),
+  };
+
+  if (status === 'full_text_open' || status === 'full_text_partial') {
+    setCachedFullTextByPmcid({
+      pmcid: resolvedPmcid,
+      status,
+      sections: parsed.sections,
+      parsedMeta: {
+        pmcid: resolvedPmcid,
+        pmid: parsed.pmid,
+        doi: parsed.doi,
+        articleTitle: parsed.articleTitle,
+      },
+      provenance,
+    });
+  }
+
+  return {
+    sections: parsed.sections,
+    provenance,
+  };
+}
+
 export async function fetchVerifiedEuropePmcFullText(
   study: Pick<NormalizedStudy, 'id' | 'title' | 'pmid' | 'pmcid' | 'doi' | 'openAccess'>,
-  timeoutMs = 15000
+  timeoutMsOrOptions: number | ResilientFetchOptions = 15000
 ): Promise<{
   sections: FullTextSection[];
   provenance: FullTextProvenance;
 }> {
+  const opts = normalizeFetchOptions(timeoutMsOrOptions);
   const retrievedAt = new Date().toISOString();
-  const resolution = await resolveLegalOpenAccessPmcid(study, Math.min(timeoutMs, 8000));
+  const resolution = await resolveLegalOpenAccessPmcid(study, {
+    ...opts,
+    timeoutMs: Math.min(opts.timeoutMs, 8000),
+  });
+  const attemptsLog: FullTextFetchAttemptLog[] = [...resolution.attemptsLog];
 
   if (!resolution.isConfirmedOpenAccess || !resolution.pmcid) {
     return {
       sections: [],
       provenance: {
-        status: 'not_accessible',
+        // Nunca convertir un error temporal en falsa inaccesibilidad
+        status: resolution.transientError ? 'retrieval_failed' : 'not_accessible',
         source: 'none',
         url: null,
         pmcid: resolution.pmcid,
@@ -546,145 +944,305 @@ export async function fetchVerifiedEuropePmcFullText(
         sectionCount: 0,
         tableCount: 0,
         retrievedAt,
+        cacheHit: resolution.cacheHit ?? false,
+        attemptsLog,
         failureReason: resolution.reason ?? 'Texto completo Open Access no accesible.',
       },
     };
   }
 
-  const cleanPmcid = resolution.pmcid.toUpperCase();
-  const url = `${EUROPE_PMC_REST}/${encodeURIComponent(cleanPmcid)}/fullTextXML`;
+  const cleanPmcid = normalizePmcidKey(resolution.pmcid);
 
-  try {
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { Accept: 'application/xml, text/xml' },
-      cache: 'no-store',
-    });
-
-    if (!res.ok) {
+  // 1. Consultar caché por PMCID verificado
+  const cached = getCachedFullTextByPmcid(cleanPmcid);
+  if (cached) {
+    if (cached.status === 'not_accessible') {
+      attemptsLog.push({
+        provider: 'cache',
+        attempt: 1,
+        durationMs: 0,
+        outcome: 'cache_hit',
+        detail: `Inaccesibilidad legal previa en caché para ${cleanPmcid}`,
+      });
       return {
         sections: [],
         provenance: {
-          status: res.status === 404 ? 'not_accessible' : 'retrieval_failed',
-          source: resolution.source,
-          url,
-          pmcid: cleanPmcid,
-          verifiedIds: {
-            pmcid: cleanPmcid,
-            pmid: study.pmid,
-            doi: study.doi,
-            identityVerified: false,
-          },
-          sectionCount: 0,
-          tableCount: 0,
+          ...cached.provenance,
           retrievedAt,
-          failureReason: `Europe PMC no devolvió texto completo XML para ${cleanPmcid} (HTTP ${res.status}).`,
+          cacheHit: true,
+          attemptsLog,
         },
       };
     }
 
-    const xml = await res.text();
-    const parsed = parseJatsFullTextXml(xml);
-    const identity = verifyJatsDocumentIdentity(study, parsed, cleanPmcid);
+    const cachedIdentity = verifyJatsDocumentIdentity(
+      study,
+      {
+        sections: cached.sections,
+        pmcid: cached.parsedMeta.pmcid,
+        pmid: cached.parsedMeta.pmid,
+        doi: cached.parsedMeta.doi,
+        articleTitle: cached.parsedMeta.articleTitle,
+      },
+      cleanPmcid
+    );
 
-    if (!identity.identityVerified) {
+    if (cachedIdentity.identityVerified) {
+      attemptsLog.push({
+        provider: 'cache',
+        attempt: 1,
+        durationMs: 0,
+        outcome: 'cache_hit',
+        detail: `Documento ${cleanPmcid} servido desde caché (${cached.status})`,
+      });
       return {
-        sections: [],
+        sections: cached.sections,
         provenance: {
-          status: 'retrieval_failed',
-          source: resolution.source,
-          url,
-          pmcid: cleanPmcid,
+          ...cached.provenance,
           verifiedIds: {
-            pmcid: parsed.pmcid ?? cleanPmcid,
-            pmid: parsed.pmid,
-            doi: parsed.doi,
-            titleSimilarity: identity.titleSimilarity,
-            identityVerified: false,
-          },
-          sectionCount: 0,
-          tableCount: 0,
-          retrievedAt,
-          failureReason: identity.failureReason,
-        },
-      };
-    }
-
-    if (parsed.sections.length === 0) {
-      return {
-        sections: [],
-        provenance: {
-          status: 'retrieval_failed',
-          source: resolution.source,
-          url,
-          pmcid: cleanPmcid,
-          verifiedIds: {
-            pmcid: parsed.pmcid ?? cleanPmcid,
-            pmid: parsed.pmid,
-            doi: parsed.doi,
-            titleSimilarity: identity.titleSimilarity,
+            ...cached.provenance.verifiedIds,
+            titleSimilarity: Number(cachedIdentity.titleSimilarity.toFixed(2)),
             identityVerified: true,
           },
-          sectionCount: 0,
-          tableCount: 0,
           retrievedAt,
-          failureReason: `El XML recuperado para ${cleanPmcid} no contiene secciones textuales analizables.`,
+          cacheHit: true,
+          attemptsLog,
         },
       };
     }
-
-    const tableCount = parsed.sections.filter((s) => s.kind === 'table').length;
-    const status = evaluateExtractedCompleteness(parsed.sections);
-
-    return {
-      sections: parsed.sections,
-      provenance: {
-        status,
-        source: resolution.source,
-        url,
-        pmcid: parsed.pmcid ?? cleanPmcid,
-        verifiedIds: {
-          pmcid: parsed.pmcid ?? cleanPmcid,
-          pmid: parsed.pmid,
-          doi: parsed.doi,
-          titleSimilarity: Number(identity.titleSimilarity.toFixed(2)),
-          identityVerified: true,
-        },
-        sectionCount: parsed.sections.length,
-        tableCount,
-        retrievedAt,
-        ...(status === 'full_text_partial'
-          ? {
-              failureReason:
-                'Texto completo recuperado parcialmente (faltan secciones de Métodos o Resultados completos en el XML).',
-            }
-          : {}),
-      },
-    };
-  } catch (err) {
-    return {
-      sections: [],
-      provenance: {
-        status: 'retrieval_failed',
-        source: resolution.source,
-        url,
-        pmcid: cleanPmcid,
-        verifiedIds: {
-          pmcid: cleanPmcid,
-          pmid: study.pmid,
-          doi: study.doi,
-          identityVerified: false,
-        },
-        sectionCount: 0,
-        tableCount: 0,
-        retrievedAt,
-        failureReason:
-          err instanceof Error
-            ? `Fallo al descargar/parsear XML de ${cleanPmcid}: ${err.message}`
-            : `Fallo desconocido al recuperar XML de ${cleanPmcid}.`,
-      },
-    };
   }
+
+  // 2. Descarga primaria en Europe PMC con reintentos acotados
+  const europeUrl = `${EUROPE_PMC_REST}/${encodeURIComponent(cleanPmcid)}/fullTextXML`;
+  const epmcRes = await fetchTextWithResilientRetry(
+    'europe_pmc_xml',
+    europeUrl,
+    'application/xml, text/xml',
+    opts
+  );
+  attemptsLog.push(...epmcRes.logs);
+
+  let epmcFailureMsg: string | null = null;
+  let epmcWasEmptyXml = false;
+
+  if (epmcRes.ok && epmcRes.text) {
+    try {
+      const parsed = parseJatsFullTextXml(epmcRes.text);
+      const identity = verifyJatsDocumentIdentity(study, parsed, cleanPmcid);
+      if (!identity.identityVerified) {
+        attemptsLog.push({
+          provider: 'europe_pmc_xml',
+          url: europeUrl,
+          attempt: attemptsLog.length,
+          statusCode: epmcRes.statusCode,
+          durationMs: 0,
+          outcome: 'identity_mismatch',
+          detail: identity.failureReason,
+        });
+        return {
+          sections: [],
+          provenance: {
+            status: 'retrieval_failed',
+            source: resolution.source,
+            url: europeUrl,
+            pmcid: cleanPmcid,
+            verifiedIds: {
+              pmcid: parsed.pmcid ?? cleanPmcid,
+              pmid: parsed.pmid,
+              doi: parsed.doi,
+              titleSimilarity: identity.titleSimilarity,
+              identityVerified: false,
+            },
+            sectionCount: 0,
+            tableCount: 0,
+            retrievedAt,
+            cacheHit: false,
+            attemptsLog,
+            failureReason: identity.failureReason,
+          },
+        };
+      }
+
+      if (parsed.sections.length > 0) {
+        return buildFinalSuccessResult(
+          study,
+          parsed,
+          identity,
+          cleanPmcid,
+          resolution.source === 'none' ? 'europe_pmc' : resolution.source,
+          europeUrl,
+          retrievedAt,
+          attemptsLog,
+          false
+        );
+      }
+
+      epmcWasEmptyXml = true;
+      epmcFailureMsg = `El XML de Europe PMC para ${cleanPmcid} no contiene secciones textuales analizables.`;
+      attemptsLog.push({
+        provider: 'europe_pmc_xml',
+        url: europeUrl,
+        attempt: attemptsLog.length,
+        statusCode: epmcRes.statusCode,
+        durationMs: 0,
+        outcome: 'empty_xml',
+        detail: epmcFailureMsg,
+      });
+    } catch (err) {
+      epmcFailureMsg =
+        err instanceof Error
+          ? `Fallo al parsear XML de Europe PMC para ${cleanPmcid}: ${err.message}`
+          : `Fallo desconocido al parsear XML de Europe PMC para ${cleanPmcid}.`;
+    }
+  } else {
+    epmcFailureMsg = `Europe PMC no devolvió texto completo XML para ${cleanPmcid} (${epmcRes.errorMessage ?? 'error de red'}).`;
+  }
+
+  // 3. Fallback legal a NCBI PMC E-utilities (efetch.fcgi?db=pmc&id=<PMCID>&retmode=xml)
+  const { fetchUrl: ncbiFetchUrl, safeUrl: ncbiSafeUrl } =
+    buildSafeNcbiPmcEfetchUrl(cleanPmcid);
+  const ncbiRes = await fetchTextWithResilientRetry(
+    'ncbi_pmc_efetch',
+    ncbiFetchUrl,
+    'application/xml, text/xml',
+    {
+      ...opts,
+      logUrl: ncbiSafeUrl,
+    }
+  );
+  attemptsLog.push(...ncbiRes.logs);
+
+  let ncbiFailureMsg: string | null = null;
+  let ncbiWasEmptyXml = false;
+
+  if (ncbiRes.ok && ncbiRes.text) {
+    try {
+      const parsed = parseJatsFullTextXml(ncbiRes.text);
+      const identity = verifyJatsDocumentIdentity(study, parsed, cleanPmcid);
+      if (!identity.identityVerified) {
+        attemptsLog.push({
+          provider: 'ncbi_pmc_efetch',
+          url: ncbiSafeUrl,
+          attempt: attemptsLog.length,
+          statusCode: ncbiRes.statusCode,
+          durationMs: 0,
+          outcome: 'identity_mismatch',
+          detail: identity.failureReason,
+        });
+        return {
+          sections: [],
+          provenance: {
+            status: 'retrieval_failed',
+            source: 'ncbi_pmc',
+            url: ncbiSafeUrl,
+            pmcid: cleanPmcid,
+            verifiedIds: {
+              pmcid: parsed.pmcid ?? cleanPmcid,
+              pmid: parsed.pmid,
+              doi: parsed.doi,
+              titleSimilarity: identity.titleSimilarity,
+              identityVerified: false,
+            },
+            sectionCount: 0,
+            tableCount: 0,
+            retrievedAt,
+            resolvedViaFallback: true,
+            cacheHit: false,
+            attemptsLog,
+            failureReason: identity.failureReason,
+          },
+        };
+      }
+
+      if (parsed.sections.length > 0) {
+        return buildFinalSuccessResult(
+          study,
+          parsed,
+          identity,
+          cleanPmcid,
+          'ncbi_pmc',
+          ncbiSafeUrl,
+          retrievedAt,
+          attemptsLog,
+          true
+        );
+      }
+
+      ncbiWasEmptyXml = true;
+      ncbiFailureMsg = `NCBI PMC E-utilities no expone texto completo <body> en XML para ${cleanPmcid}.`;
+      attemptsLog.push({
+        provider: 'ncbi_pmc_efetch',
+        url: ncbiSafeUrl,
+        attempt: attemptsLog.length,
+        statusCode: ncbiRes.statusCode,
+        durationMs: 0,
+        outcome: 'empty_xml',
+        detail: ncbiFailureMsg,
+      });
+    } catch (err) {
+      ncbiFailureMsg =
+        err instanceof Error
+          ? `Fallo al parsear XML de NCBI PMC para ${cleanPmcid}: ${err.message}`
+          : `Fallo desconocido al parsear XML de NCBI PMC para ${cleanPmcid}.`;
+    }
+  } else {
+    ncbiFailureMsg = `NCBI PMC fallback no devolvió XML para ${cleanPmcid} (${ncbiRes.errorMessage ?? 'error de red'}).`;
+  }
+
+  // Determinar si la inaccesibilidad es permanente y confirmada (404 o XML sin redistribución en ambas fuentes) o fallo temporal
+  const bothDefinitelyNotAccessible =
+    !epmcRes.transient &&
+    !ncbiRes.transient &&
+    (epmcRes.statusCode === 404 || epmcWasEmptyXml) &&
+    (ncbiRes.statusCode === 404 || ncbiWasEmptyXml);
+
+  const combinedFailureReason = [epmcFailureMsg, ncbiFailureMsg]
+    .filter(Boolean)
+    .join(' | Fallback: ');
+
+  const finalStatus: FullTextRetrievalStatus = bothDefinitelyNotAccessible
+    ? 'not_accessible'
+    : 'retrieval_failed';
+
+  const finalProvenance: FullTextProvenance = {
+    status: finalStatus,
+    source: resolution.source === 'none' ? 'europe_pmc' : resolution.source,
+    url: europeUrl,
+    pmcid: cleanPmcid,
+    verifiedIds: {
+      pmcid: cleanPmcid,
+      pmid: study.pmid,
+      doi: study.doi,
+      identityVerified: false,
+    },
+    sectionCount: 0,
+    tableCount: 0,
+    retrievedAt,
+    resolvedViaFallback: false,
+    cacheHit: false,
+    attemptsLog,
+    failureReason: combinedFailureReason,
+  };
+
+  if (finalStatus === 'not_accessible') {
+    setCachedFullTextByPmcid({
+      pmcid: cleanPmcid,
+      status: 'not_accessible',
+      sections: [],
+      parsedMeta: {
+        pmcid: cleanPmcid,
+        pmid: study.pmid,
+        doi: study.doi,
+        articleTitle: study.title,
+      },
+      provenance: finalProvenance,
+    });
+  }
+
+  return {
+    sections: [],
+    provenance: finalProvenance,
+  };
 }
 
 /**
@@ -834,13 +1392,19 @@ export interface FullTextEnrichmentResult {
     partial: number;
     notAccessible: number;
     failed: number;
+    cacheHits: number;
+    fallbackRecovered: number;
+    skippedWithoutOaSignal: number;
   };
 }
 
 /**
- * Enriquece de forma controlada (concurrencia y timeout acotados) los estudios
- * prioritarios recuperando texto completo Open Access legal cuando existe, sin
- * ocultar ni falsificar fallos de descarga o verificación documental.
+ * Enriquece de forma controlada (concurrencia limitada, reintentos y timeout
+ * acotados) los estudios prioritarios recuperando texto completo Open Access
+ * legal cuando existe:
+ * - Prioriza PMCID confirmado -> señal `isOpenAccess` -> resolución legal por IDs (acotada).
+ * - Evita peticiones innecesarias a Europe PMC en estudios sin señal OA.
+ * - Incluye fallback legal a NCBI PMC E-utilities (`efetch.fcgi?db=pmc`) y caché por PMCID.
  */
 export async function enrichTopStudiesWithOpenAccessFullText(
   studies: NormalizedStudy[],
@@ -849,11 +1413,20 @@ export async function enrichTopStudiesWithOpenAccessFullText(
     maxStudiesToFetch?: number;
     concurrency?: number;
     timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
+    maxUnflaggedResolution?: number;
   }
 ): Promise<FullTextEnrichmentResult> {
   const maxStudiesToFetch = options?.maxStudiesToFetch ?? 5;
-  const concurrency = Math.max(1, options?.concurrency ?? 3);
-  const timeoutMs = options?.timeoutMs ?? 12000;
+  const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 2));
+  const fetchOptions: ResilientFetchOptions = {
+    timeoutMs: options?.timeoutMs ?? 12000,
+    maxRetries: options?.maxRetries ?? 1,
+    retryBaseDelayMs: options?.retryBaseDelayMs ?? 250,
+    retryMaxDelayMs: 2500,
+  };
+  const maxUnflaggedResolution = Math.max(0, options?.maxUnflaggedResolution ?? 0);
 
   const fullTextByStudyId: Record<string, FullTextSection[]> = {
     ...existingFullText,
@@ -865,10 +1438,16 @@ export async function enrichTopStudiesWithOpenAccessFullText(
     partial: 0,
     notAccessible: 0,
     failed: 0,
+    cacheHits: 0,
+    fallbackRecovered: 0,
+    skippedWithoutOaSignal: 0,
   };
 
-  // Preservar estudios que ya tienen texto completo cargado en servidor
-  const candidates: NormalizedStudy[] = [];
+  // Particionar por prioridad: Tier 1 (PMCID + OA) -> Tier 2 (PMCID o señal OA) -> Tier 3 (solo PMID/DOI si está habilitado)
+  const tier1ConfirmedPmcid: NormalizedStudy[] = [];
+  const tier2OaSignalOrPmcid: NormalizedStudy[] = [];
+  const tier3UnflaggedIds: NormalizedStudy[] = [];
+
   for (const study of studies) {
     if (study.evaluation.studyDesign === 'protocol') continue;
 
@@ -880,16 +1459,31 @@ export async function enrichTopStudiesWithOpenAccessFullText(
       continue;
     }
 
-    const canAttemptResolution =
-      study.openAccess.isOpenAccess ||
-      study.openAccess.pmcOpenAccess ||
-      Boolean(study.pmcid) ||
-      Boolean(study.pmid || study.doi);
+    const hasPmcid = Boolean(study.pmcid && /^PMC\d+$/i.test(study.pmcid.trim()));
+    const hasOaFlag =
+      study.openAccess.isOpenAccess || study.openAccess.pmcOpenAccess;
 
-    if (canAttemptResolution && candidates.length < maxStudiesToFetch) {
-      candidates.push(study);
+    if (hasPmcid && hasOaFlag) {
+      tier1ConfirmedPmcid.push(study);
+    } else if (hasPmcid || hasOaFlag) {
+      tier2OaSignalOrPmcid.push(study);
+    } else if (study.pmid || study.doi) {
+      tier3UnflaggedIds.push(study);
     }
   }
+
+  const prioritizedWithSignal = [...tier1ConfirmedPmcid, ...tier2OaSignalOrPmcid];
+  const candidates = prioritizedWithSignal.slice(0, maxStudiesToFetch);
+
+  const remainingSlots = Math.max(0, maxStudiesToFetch - candidates.length);
+  const unflaggedAllowed = Math.min(remainingSlots, maxUnflaggedResolution);
+  if (unflaggedAllowed > 0) {
+    candidates.push(...tier3UnflaggedIds.slice(0, unflaggedAllowed));
+  }
+  stats.skippedWithoutOaSignal = Math.max(
+    0,
+    tier3UnflaggedIds.length - unflaggedAllowed
+  );
 
   let cursor = 0;
   const worker = async () => {
@@ -898,8 +1492,11 @@ export async function enrichTopStudiesWithOpenAccessFullText(
       const candidate = candidates[idx];
       stats.attempted++;
 
-      const result = await fetchVerifiedEuropePmcFullText(candidate, timeoutMs);
+      const result = await fetchVerifiedEuropePmcFullText(candidate, fetchOptions);
       provenanceByStudyId[candidate.id] = result.provenance;
+
+      if (result.provenance.cacheHit) stats.cacheHits++;
+      if (result.provenance.resolvedViaFallback) stats.fallbackRecovered++;
 
       if (result.provenance.status === 'full_text_open') {
         fullTextByStudyId[candidate.id] = result.sections;

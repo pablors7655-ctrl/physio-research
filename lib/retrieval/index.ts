@@ -110,6 +110,11 @@ export {
   selectRelevantFullTextForSynthesis,
   verifyJatsDocumentIdentity,
 } from '@/lib/retrieval/full-text';
+export {
+  clearFullTextCacheForTest,
+  getCachedFullTextByPmcid,
+  getFullTextCacheStats,
+} from '@/lib/retrieval/full-text-cache';
 
 export function normalizeStudies(records: MergedRawRecord[]): NormalizedStudy[] {
   return records.map(normalizeStudy);

@@ -206,9 +206,34 @@ export type FullTextRetrievalStatus =
   | 'not_accessible'
   | 'retrieval_failed';
 
+export interface FullTextFetchAttemptLog {
+  provider:
+    | 'europe_pmc_search'
+    | 'europe_pmc_xml'
+    | 'ncbi_pmc_efetch'
+    | 'cache';
+  url?: string;
+  attempt: number;
+  statusCode?: number;
+  timedOut?: boolean;
+  durationMs: number;
+  outcome:
+    | 'success'
+    | 'cache_hit'
+    | 'not_found'
+    | 'not_open_access'
+    | 'rate_limited'
+    | 'server_error'
+    | 'timeout'
+    | 'network_error'
+    | 'identity_mismatch'
+    | 'empty_xml';
+  detail?: string;
+}
+
 export interface FullTextProvenance {
   status: FullTextRetrievalStatus;
-  source: 'europe_pmc' | 'pmc_resolved' | 'none';
+  source: 'europe_pmc' | 'pmc_resolved' | 'ncbi_pmc' | 'none';
   url: string | null;
   pmcid: string | null;
   verifiedIds: {
@@ -221,6 +246,9 @@ export interface FullTextProvenance {
   sectionCount: number;
   tableCount: number;
   retrievedAt: string;
+  resolvedViaFallback?: boolean;
+  cacheHit?: boolean;
+  attemptsLog?: FullTextFetchAttemptLog[];
   failureReason?: string;
 }
 

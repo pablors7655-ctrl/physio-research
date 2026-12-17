@@ -447,6 +447,13 @@ export function StudyDetailDrawer({
                 </div>
                 {activeProvenance.sectionCount > 0 && (
                   <p className="mt-0.5 text-[10px] text-slate-500">
+                    Fuente:{' '}
+                    {activeProvenance.source === 'ncbi_pmc'
+                      ? 'NCBI PMC (fallback legal)'
+                      : activeProvenance.source === 'pmc_resolved'
+                        ? 'Europe PMC (PMCID resuelto)'
+                        : 'Europe PMC'}
+                    {activeProvenance.cacheHit ? ' · Caché verificado' : ''} ·
                     Secciones extraídas: {activeProvenance.sectionCount} (
                     {activeProvenance.tableCount} tablas)
                   </p>
@@ -619,7 +626,11 @@ export function StudyDetailDrawer({
                   {fullTextSections.length > 0 && (
                     <div className="flex flex-col gap-2 border-t border-slate-200 pt-2.5">
                       <p className="font-semibold uppercase tracking-wide text-emerald-900">
-                        Secciones de texto completo Open Access (Europe PMC)
+                        Secciones de texto completo Open Access (
+                        {activeProvenance?.source === 'ncbi_pmc'
+                          ? 'NCBI PMC'
+                          : 'Europe PMC'}
+                        )
                       </p>
                       {fullTextSections.map((sec, idx) => (
                         <div key={idx}>
