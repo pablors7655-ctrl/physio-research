@@ -1,3 +1,4 @@
+import { selectRelevantFullTextForSynthesis } from '@/lib/retrieval/full-text';
 import type { EligibleSynthesisStudy } from '@/lib/synthesis/guardrails';
 
 export const SYNTHESIS_SYSTEM_PROMPT = `Eres PhysioResearch, un asistente de síntesis clínica basada en evidencia para fisioterapeutas.
@@ -48,10 +49,10 @@ export function buildSynthesisUserPrompt(
         consultationScope === 'full_text_open' &&
         fullTextSections.length > 0
       ) {
-        const joinedFullText = fullTextSections
-          .map((sec) => `[${sec.heading}]\n${sec.text}`)
-          .join('\n\n')
-          .slice(0, MAX_FULL_TEXT_CHARS_PER_STUDY);
+        const joinedFullText = selectRelevantFullTextForSynthesis(
+          fullTextSections,
+          MAX_FULL_TEXT_CHARS_PER_STUDY
+        );
 
         lines.push(`texto_completo_abierto_extracto:\n${joinedFullText}`);
       }

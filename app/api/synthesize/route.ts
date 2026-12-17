@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { enrichTopStudiesWithOpenAccessFullText } from '@/lib/retrieval/full-text';
 import {
+  attachFullTextToServerSearchAsync,
   attachSynthesisToServerSearchAsync,
   getServerSearchSessionAsync,
 } from '@/lib/search/session-store';
@@ -123,13 +125,60 @@ export async function POST(request: Request) {
   }
 
   try {
+    const apiKey =
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY;
+    let studiesForSynthesis = selectedStudies;
+    let fullTextForSynthesis = serverRecord.fullTextByStudyId;
+    let fullTextAudit: {
+      attempted: number;
+      succeededOpen: number;
+      partial: number;
+      notAccessible: number;
+      failed: number;
+      provenanceByStudyId: Record<string, unknown>;
+    } | null = null;
+
+    if (apiKey && apiKey.trim()) {
+      const enrichment = await enrichTopStudiesWithOpenAccessFullText(
+        selectedStudies,
+        serverRecord.fullTextByStudyId,
+        {
+          maxStudiesToFetch: 5,
+          concurrency: 3,
+          timeoutMs: 8000,
+        }
+      );
+
+      studiesForSynthesis = enrichment.updatedStudies;
+      fullTextForSynthesis = enrichment.fullTextByStudyId;
+      fullTextAudit = {
+        ...enrichment.stats,
+        provenanceByStudyId: enrichment.provenanceByStudyId,
+      };
+
+      // Persistir procedencia, estados de fallo/inaccesibilidad y secciones descargadas en el servidor
+      for (const updated of enrichment.updatedStudies) {
+        const prov = enrichment.provenanceByStudyId[updated.id];
+        if (!prov) continue;
+        await attachFullTextToServerSearchAsync(
+          parsed.data.searchId,
+          updated.id,
+          enrichment.fullTextByStudyId[updated.id] ?? [],
+          prov
+        );
+      }
+    }
+
     const synthesis = await generateClinicalSynthesis(
       serverRecord.searchResult.strategy.originalQuestion,
-      selectedStudies,
-      serverRecord.fullTextByStudyId
+      studiesForSynthesis,
+      fullTextForSynthesis
     );
     await attachSynthesisToServerSearchAsync(parsed.data.searchId, synthesis);
-    return Response.json(synthesis);
+    return Response.json({
+      ...synthesis,
+      ...(fullTextAudit ? { fullTextAudit } : {}),
+    });
   } catch (err) {
     if (err instanceof SynthesisConfigError) {
       return Response.json(

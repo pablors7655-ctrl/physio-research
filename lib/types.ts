@@ -180,25 +180,80 @@ export interface AbstractSection {
   text: string;
 }
 
+export type FullTextSectionCategory =
+  | 'methods'
+  | 'participants'
+  | 'intervention'
+  | 'results'
+  | 'tables'
+  | 'limitations'
+  | 'discussion'
+  | 'conclusions'
+  | 'introduction'
+  | 'other';
+
 export interface FullTextSection {
   heading: string;
   text: string;
+  category?: FullTextSectionCategory;
+  kind?: 'section' | 'table';
+  tableLabel?: string;
+}
+
+export type FullTextRetrievalStatus =
+  | 'full_text_open'
+  | 'full_text_partial'
+  | 'not_accessible'
+  | 'retrieval_failed';
+
+export interface FullTextProvenance {
+  status: FullTextRetrievalStatus;
+  source: 'europe_pmc' | 'pmc_resolved' | 'none';
+  url: string | null;
+  pmcid: string | null;
+  verifiedIds: {
+    pmcid?: string | null;
+    pmid?: string | null;
+    doi?: string | null;
+    titleSimilarity?: number;
+    identityVerified: boolean;
+  };
+  sectionCount: number;
+  tableCount: number;
+  retrievedAt: string;
+  failureReason?: string;
 }
 
 export interface ClinicalSheetField {
   value: string;
   specified: boolean;
   extractedFrom: 'metadata' | 'abstract' | 'full_text' | 'none';
+  sectionHeading?: string;
+  sourceExcerpt?: string;
 }
 
 export interface ClinicalStudySheet {
   studyId: string;
-  analyzedScope: 'Metadatos' | 'Abstract' | 'Texto completo';
+  analyzedScope:
+    | 'Metadatos'
+    | 'Abstract'
+    | 'Texto completo parcial'
+    | 'Texto completo';
+  provenance?: FullTextProvenance;
+  objectives: ClinicalSheetField;
+  studyDesignDetails: ClinicalSheetField;
   sampleCharacteristics: ClinicalSheetField;
+  inclusionCriteria: ClinicalSheetField;
   intervention: ClinicalSheetField;
   comparator: ClinicalSheetField;
+  followUpDuration: ClinicalSheetField;
+  primaryOutcomes: ClinicalSheetField;
   mainResults: ClinicalSheetField;
+  effectSizes: ClinicalSheetField;
+  confidenceIntervals: ClinicalSheetField;
   reportedLimitations: ClinicalSheetField;
+  adverseEvents: ClinicalSheetField;
+  authorsConclusions: ClinicalSheetField;
 }
 
 export interface RawRetrievedRecord {
@@ -253,6 +308,7 @@ export interface NormalizedStudy {
   availabilityStatus: AvailabilityStatus;
   availabilityLabel: AvailabilityLabel;
   consultationScope: ConsultationScope;
+  fullTextProvenance?: FullTextProvenance;
   evaluation: StudyEvaluation;
 }
 

@@ -6,6 +6,7 @@ import {
 } from '@/lib/supabase/server';
 import type { SynthesisResponsePayload } from '@/lib/synthesis/schema';
 import type {
+  FullTextProvenance,
   FullTextSection,
   NormalizedStudy,
   SearchResponsePayload,
@@ -62,7 +63,11 @@ function buildSanitizedRecord(
   const clonedFullText = structuredClone(initialFullText);
   for (const study of storedPayload.studies) {
     const loadedSections = clonedFullText[study.id];
-    if (loadedSections && loadedSections.length > 0) {
+    if (
+      loadedSections &&
+      loadedSections.length > 0 &&
+      study.fullTextProvenance?.status !== 'full_text_partial'
+    ) {
       study.consultationScope = 'full_text_open';
     } else if (study.consultationScope === 'full_text_open') {
       study.consultationScope = study.hasAbstract
@@ -116,16 +121,34 @@ export function getServerSearchSession(
 export function attachFullTextToServerSearch(
   searchId: string,
   studyId: string,
-  sections: FullTextSection[]
+  sections: FullTextSection[],
+  provenance?: FullTextProvenance
 ): NormalizedStudy | null {
   const entry = getServerSearchSession(searchId);
-  if (!entry || sections.length === 0) return null;
+  if (!entry) return null;
 
   const target = entry.searchResult.studies.find((s) => s.id === studyId);
   if (!target) return null;
 
+  if (provenance) {
+    target.fullTextProvenance = structuredClone(provenance);
+    if (provenance.pmcid && !target.pmcid) {
+      target.pmcid = provenance.pmcid;
+    }
+  }
+
+  if (sections.length === 0) {
+    return structuredClone(target);
+  }
+
   entry.fullTextByStudyId[studyId] = structuredClone(sections);
-  target.consultationScope = 'full_text_open';
+  if (!provenance || provenance.status === 'full_text_open') {
+    target.consultationScope = 'full_text_open';
+  } else {
+    target.consultationScope = target.hasAbstract
+      ? 'abstract_only'
+      : 'metadata_only';
+  }
   return structuredClone(target);
 }
 
@@ -249,11 +272,17 @@ export async function getServerSearchSessionAsync(
 export async function attachFullTextToServerSearchAsync(
   searchId: string,
   studyId: string,
-  sections: FullTextSection[]
+  sections: FullTextSection[],
+  provenance?: FullTextProvenance
 ): Promise<NormalizedStudy | null> {
   // Asegurar que la sesión está hidratada si vino de otra instancia
   await getServerSearchSessionAsync(searchId);
-  const updatedStudy = attachFullTextToServerSearch(searchId, studyId, sections);
+  const updatedStudy = attachFullTextToServerSearch(
+    searchId,
+    studyId,
+    sections,
+    provenance
+  );
   if (!updatedStudy) return null;
 
   const entry = store.get(searchId);

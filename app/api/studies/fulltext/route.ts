@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fetchEuropePmcOpenAccessFullText } from '@/lib/retrieval/full-text';
+import { fetchVerifiedEuropePmcFullText } from '@/lib/retrieval/full-text';
 import {
   attachFullTextToServerSearchAsync,
   getServerSearchSessionAsync,
@@ -75,35 +75,59 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!study.pmcid || (!study.openAccess.isOpenAccess && !study.openAccess.pmcOpenAccess)) {
+  if (
+    !study.pmcid &&
+    !study.pmid &&
+    !study.doi &&
+    !study.openAccess.isOpenAccess &&
+    !study.openAccess.pmcOpenAccess
+  ) {
     return Response.json(
       {
         error:
-          'Este estudio no dispone de PMCID Open Access verificado para descarga XML en Europe PMC.',
+          'Este estudio no dispone de identificadores (PMCID/PMID/DOI) para verificar texto completo Open Access en Europe PMC.',
       },
       { status: 422 }
     );
   }
 
-  try {
-    const sections = await fetchEuropePmcOpenAccessFullText(study.pmcid);
-    const updatedStudy = await attachFullTextToServerSearchAsync(
-      searchId,
-      studyId,
-      sections
-    );
+  const result = await fetchVerifiedEuropePmcFullText(study);
+  const updatedStudy = await attachFullTextToServerSearchAsync(
+    searchId,
+    studyId,
+    result.sections,
+    result.provenance
+  );
 
-    return Response.json({
-      studyId,
-      pmcid: study.pmcid.toUpperCase(),
-      consultationScope: updatedStudy?.consultationScope ?? 'full_text_open',
-      sections,
-    });
-  } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : 'No se pudo obtener el texto completo abierto desde Europe PMC.';
-    return Response.json({ error: message }, { status: 502 });
+  if (result.provenance.status === 'not_accessible') {
+    return Response.json(
+      {
+        error:
+          result.provenance.failureReason ??
+          'Este estudio no dispone de texto completo Open Access legalmente accesible en Europe PMC.',
+        provenance: result.provenance,
+      },
+      { status: 422 }
+    );
   }
+
+  if (result.provenance.status === 'retrieval_failed') {
+    return Response.json(
+      {
+        error:
+          result.provenance.failureReason ??
+          'Fallo al descargar o verificar la identidad del texto completo en Europe PMC.',
+        provenance: result.provenance,
+      },
+      { status: 502 }
+    );
+  }
+
+  return Response.json({
+    studyId,
+    pmcid: result.provenance.pmcid,
+    consultationScope: updatedStudy?.consultationScope ?? study.consultationScope,
+    provenance: result.provenance,
+    sections: result.sections,
+  });
 }

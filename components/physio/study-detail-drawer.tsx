@@ -16,10 +16,15 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
-import { extractClinicalSheet } from '@/lib/retrieval/clinical-sheet';
+import {
+  extractClinicalSheet,
+  NOT_SPECIFIED_LABEL,
+} from '@/lib/retrieval/clinical-sheet';
 import type {
   ClinicalSheetField,
+  ClinicalStudySheet,
   CriticalAppraisalFrameworkSlot,
+  FullTextProvenance,
   FullTextSection,
   NormalizedStudy,
 } from '@/lib/types';
@@ -45,12 +50,17 @@ interface StudyDetailDrawerProps {
   onFullTextLoaded: (studyId: string, sections: FullTextSection[]) => void;
 }
 
-function getAnalyzedBadge(scope: 'Metadatos' | 'Abstract' | 'Texto completo') {
+function getAnalyzedBadge(scope: ClinicalStudySheet['analyzedScope']) {
   switch (scope) {
     case 'Texto completo':
       return {
         className: 'border-emerald-300 bg-emerald-50 text-emerald-900',
         icon: <LockOpen className="size-3.5" />,
+      };
+    case 'Texto completo parcial':
+      return {
+        className: 'border-amber-300 bg-amber-50 text-amber-900',
+        icon: <FileText className="size-3.5" />,
       };
     case 'Abstract':
       return {
@@ -74,12 +84,12 @@ function SheetFieldBlock({
 }) {
   return (
     <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
-      <div className="mb-1 flex items-center justify-between gap-2">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-slate-900">{label}</h4>
         {field.specified && (
-          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-slate-200">
-            Extraído de{' '}
-            {field.extractedFrom === 'full_text' ? 'texto completo' : 'abstract'}
+          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+            {field.extractedFrom === 'full_text' ? 'Texto completo' : 'Abstract'}
+            {field.sectionHeading ? ` · ${field.sectionHeading}` : ''}
           </span>
         )}
       </div>
@@ -90,6 +100,12 @@ function SheetFieldBlock({
       >
         {field.value}
       </p>
+      {field.specified && field.sourceExcerpt && (
+        <p className="mt-1.5 border-l-2 border-teal-300 pl-2 text-[10px] leading-snug text-slate-500">
+          <span className="font-semibold text-slate-600">Fragmento original: </span>
+          &ldquo;{field.sourceExcerpt}&rdquo;
+        </p>
+      )}
     </div>
   );
 }
@@ -188,21 +204,33 @@ export function StudyDetailDrawer({
 }: StudyDetailDrawerProps) {
   const [loadingFullText, setLoadingFullText] = useState(false);
   const [fullTextError, setFullTextError] = useState<string | null>(null);
+  const [localProvenanceById, setLocalProvenanceById] = useState<
+    Record<string, FullTextProvenance>
+  >({});
   const [rawTextOpen, setRawTextOpen] = useState(false);
 
   if (!study) return null;
 
-  const sheet = extractClinicalSheet(study, fullTextSections);
+  const activeProvenance =
+    localProvenanceById[study.id] ?? study.fullTextProvenance;
+  const studyWithProvenance: NormalizedStudy = activeProvenance
+    ? { ...study, fullTextProvenance: activeProvenance }
+    : study;
+
+  const sheet = extractClinicalSheet(studyWithProvenance, fullTextSections);
   const analyzedBadge = getAnalyzedBadge(sheet.analyzedScope);
 
   const canLoadFullText =
     Boolean(searchId) &&
-    Boolean(study.pmcid) &&
-    (study.openAccess.isOpenAccess || study.openAccess.pmcOpenAccess) &&
-    study.consultationScope !== 'full_text_open';
+    study.consultationScope !== 'full_text_open' &&
+    (Boolean(study.pmcid) ||
+      Boolean(study.pmid) ||
+      Boolean(study.doi) ||
+      study.openAccess.isOpenAccess ||
+      study.openAccess.pmcOpenAccess);
 
   const handleLoadFullText = async () => {
-    if (!study.pmcid || !searchId) return;
+    if (!searchId) return;
     setLoadingFullText(true);
     setFullTextError(null);
 
@@ -218,8 +246,16 @@ export function StudyDetailDrawer({
 
       const data = (await res.json()) as {
         sections?: FullTextSection[];
+        provenance?: FullTextProvenance;
         error?: string;
       };
+
+      if (data.provenance) {
+        setLocalProvenanceById((prev) => ({
+          ...prev,
+          [study.id]: data.provenance!,
+        }));
+      }
 
       if (!res.ok || !data.sections) {
         setFullTextError(
@@ -385,12 +421,43 @@ export function StudyDetailDrawer({
                   ) : (
                     <>
                       <LockOpen className="size-3" />
-                      Cargar texto completo XML ({study.pmcid})
+                      {study.pmcid
+                        ? `Cargar texto completo XML (${study.pmcid})`
+                        : 'Verificar y cargar texto completo OA'}
                     </>
                   )}
                 </Button>
               )}
             </div>
+
+            {activeProvenance && (
+              <div className="mt-2.5 rounded border border-slate-200 bg-white px-2.5 py-2 text-[11px] text-slate-600">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800">
+                    Procedencia documental: {activeProvenance.status}
+                  </span>
+                  {activeProvenance.pmcid && (
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {activeProvenance.pmcid} ·{' '}
+                      {activeProvenance.verifiedIds.identityVerified
+                        ? 'Identidad JATS verificada'
+                        : 'Sin verificación XML'}
+                    </span>
+                  )}
+                </div>
+                {activeProvenance.sectionCount > 0 && (
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    Secciones extraídas: {activeProvenance.sectionCount} (
+                    {activeProvenance.tableCount} tablas)
+                  </p>
+                )}
+                {activeProvenance.failureReason && (
+                  <p className="mt-1 text-[10px] text-amber-800">
+                    {activeProvenance.failureReason}
+                  </p>
+                )}
+              </div>
+            )}
 
             {fullTextError && (
               <div className="mt-2 flex items-start gap-1.5 rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">
@@ -406,12 +473,12 @@ export function StudyDetailDrawer({
           <section className="flex flex-col gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Ficha clínica estructurada
+                Ficha clínica estructurada (14 campos)
               </h3>
               <p className="text-[11px] text-slate-500">
                 Extraída estrictamente del texto disponible ({sheet.analyzedScope}
-                ). Los campos sin dato literal aparecen como &ldquo;No
-                especificado en el texto consultado&rdquo;.
+                ). Los campos sin dato literal aparecen como &ldquo;
+                {NOT_SPECIFIED_LABEL}&rdquo;.
               </p>
             </div>
 
@@ -435,25 +502,49 @@ export function StudyDetailDrawer({
               </p>
             </div>
 
+            <SheetFieldBlock label="1. Objetivos" field={sheet.objectives} />
             <SheetFieldBlock
-              label="Características de la muestra"
+              label="2. Detalle del diseño en el texto"
+              field={sheet.studyDesignDetails}
+            />
+            <SheetFieldBlock
+              label="3. Participantes"
               field={sheet.sampleCharacteristics}
             />
             <SheetFieldBlock
-              label="Intervención"
-              field={sheet.intervention}
+              label="4. Criterios de inclusión"
+              field={sheet.inclusionCriteria}
+            />
+            <SheetFieldBlock label="5. Intervenciones" field={sheet.intervention} />
+            <SheetFieldBlock label="6. Comparadores" field={sheet.comparator} />
+            <SheetFieldBlock
+              label="7. Duración del seguimiento"
+              field={sheet.followUpDuration}
             />
             <SheetFieldBlock
-              label="Grupo de comparación"
-              field={sheet.comparator}
+              label="8. Variables principales"
+              field={sheet.primaryOutcomes}
+            />
+            <SheetFieldBlock label="9. Resultados" field={sheet.mainResults} />
+            <SheetFieldBlock
+              label="10. Tamaños del efecto"
+              field={sheet.effectSizes}
             />
             <SheetFieldBlock
-              label="Resultados principales disponibles"
-              field={sheet.mainResults}
+              label="11. Intervalos de confianza"
+              field={sheet.confidenceIntervals}
             />
             <SheetFieldBlock
-              label="Limitaciones reportadas"
+              label="12. Limitaciones"
               field={sheet.reportedLimitations}
+            />
+            <SheetFieldBlock
+              label="13. Eventos adversos"
+              field={sheet.adverseEvents}
+            />
+            <SheetFieldBlock
+              label="14. Conclusiones de los autores"
+              field={sheet.authorsConclusions}
             />
           </section>
 

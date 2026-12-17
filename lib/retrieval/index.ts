@@ -100,7 +100,16 @@ export {
   extractClinicalSheet,
   NOT_SPECIFIED_LABEL,
 } from '@/lib/retrieval/clinical-sheet';
-export { fetchEuropePmcOpenAccessFullText } from '@/lib/retrieval/full-text';
+export {
+  classifyFullTextHeading,
+  enrichTopStudiesWithOpenAccessFullText,
+  fetchEuropePmcOpenAccessFullText,
+  fetchVerifiedEuropePmcFullText,
+  parseJatsFullTextXml,
+  resolveLegalOpenAccessPmcid,
+  selectRelevantFullTextForSynthesis,
+  verifyJatsDocumentIdentity,
+} from '@/lib/retrieval/full-text';
 
 export function normalizeStudies(records: MergedRawRecord[]): NormalizedStudy[] {
   return records.map(normalizeStudy);
