@@ -280,9 +280,13 @@ export function SearchStrategyPanel({
                     )}
                   </div>
                 ) : (
-                  <p className="mt-1 text-[11px] text-red-700">
-                    {src.errorMessage}
-                  </p>
+                  <div className="mt-1 flex flex-col gap-0.5 text-[11px] text-red-700">
+                    <p>{src.errorMessage}</p>
+                    <p className="text-[10px] text-slate-600">
+                      El fallo técnico de esta fuente no equivale a ausencia de
+                      evidencia científica.
+                    </p>
+                  </div>
                 )}
               </div>
             ))}

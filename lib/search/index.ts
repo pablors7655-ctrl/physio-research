@@ -51,6 +51,7 @@ async function fetchSourcesInParallel(
     usedRepairFallback?: boolean;
     strictPubmedQuery?: string;
     strictEuropeQuery?: string;
+    signal?: AbortSignal;
   }
 ): Promise<ParallelFetchResult> {
   const pubmedStart = Date.now();
@@ -69,12 +70,12 @@ async function fetchSourcesInParallel(
           durationMs: Date.now() - europeStart,
         })
       ),
-      searchOpenAlex(openAlexQuery, filters, Math.min(maxPerSource, 10)).then(
-        (res) => ({
-          res,
-          durationMs: Date.now() - openAlexStart,
-        })
-      ),
+      searchOpenAlex(openAlexQuery, filters, Math.min(maxPerSource, 10), {
+        signal: options?.signal,
+      }).then((res) => ({
+        res,
+        durationMs: Date.now() - openAlexStart,
+      })),
     ]);
 
   const rawRecords: RawRetrievedRecord[] = [];
@@ -210,7 +211,8 @@ function countHighQualityStudies(studies: NormalizedStudy[]): number {
 export async function executeClinicalSearch(
   question: string,
   filters: SearchFilters,
-  maxPerSource = 15
+  maxPerSource = 15,
+  options?: { signal?: AbortSignal }
 ): Promise<SearchResponsePayload> {
   const strategy = await prepareClinicalSearchStrategy(question, filters);
   const executedAt = new Date().toISOString();
@@ -228,7 +230,8 @@ export async function executeClinicalSearch(
     strategy.europePmcQuery,
     openAlexQuery,
     filters,
-    maxPerSource
+    maxPerSource,
+    { signal: options?.signal }
   );
 
   let rawRecords = [...initialFetch.rawRecords];
@@ -294,6 +297,7 @@ export async function executeClinicalSearch(
           usedRepairFallback: true,
           strictPubmedQuery,
           strictEuropeQuery,
+          signal: options?.signal,
         }
       );
 
@@ -364,6 +368,14 @@ export async function executeClinicalSearch(
     strategy.repairAudit.finalConfidence = 'high';
   } else {
     strategy.repairAudit.finalConfidence = 'moderate';
+  }
+
+  const failedSources = sourceAudits.filter((s) => s.status === 'error');
+  if (failedSources.length > 0 && studies.length === 0) {
+    strategy.repairAudit.finalConfidence = 'limited';
+    strategy.repairAudit.limitationNotice = `Error técnico en fuentes científicas (${failedSources.map((s) => s.sourceLabel).join(', ')}). La ausencia de resultados recuperados se debe a un fallo de red/API y no demuestra ausencia de evidencia científica.`;
+  } else if (failedSources.length > 0 && !strategy.repairAudit.limitationNotice) {
+    strategy.repairAudit.limitationNotice = `Fuente con error técnico (${failedSources.map((s) => s.sourceLabel).join(', ')}); su falta de registros no equivale a ausencia de evidencia científica y las demás bases siguen activas.`;
   }
 
   return {
