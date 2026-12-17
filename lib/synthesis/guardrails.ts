@@ -3,6 +3,7 @@ import type { FullTextSection, NormalizedStudy } from '@/lib/types';
 import type {
   ClinicalSynthesisBlocks,
   GeminiSynthesisOutput,
+  NarrativeStatisticalAuditFlag,
   SourceLocation,
   SynthesisGuardrailAudit,
   TraceableClaim,
@@ -19,6 +20,12 @@ export interface StatisticalGroundingAudit {
   isGrounded: boolean;
   ungroundedTokens: string[];
   claimsUnverifiedMcid: boolean;
+  contextMismatchReasons?: string[];
+  matchedUngroundedSpans?: Array<{
+    token: string;
+    rawMatch: string;
+    kind: 'mcid' | 'stat' | 'context';
+  }>;
 }
 
 export interface ClaimStudyOverlapResult {
@@ -111,16 +118,28 @@ function normalizeForMatch(input: string): string {
     .trim();
 }
 
-function buildCitedCorpusText(citedStudies: EligibleSynthesisStudy[]): string {
-  const parts: string[] = [];
-  for (const item of citedStudies) {
-    parts.push(item.study.title);
-    if (item.study.abstract) parts.push(item.study.abstract);
-    for (const sec of item.fullTextSections) {
-      parts.push(sec.heading, sec.text);
-    }
+function normalizePreservingCase(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[−–—]/g, ' ');
+}
+
+function stripCitationBracketsPreservingText(input: string): string {
+  return input.replace(/\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]/g, ' ');
+}
+
+function buildStudyCorpusText(item: EligibleSynthesisStudy): string {
+  const parts: string[] = [item.study.title];
+  if (item.study.abstract) parts.push(item.study.abstract);
+  for (const sec of item.fullTextSections) {
+    parts.push(sec.heading, sec.text);
   }
   return normalizeForMatch(parts.join(' '));
+}
+
+function buildCitedCorpusText(citedStudies: EligibleSynthesisStudy[]): string {
+  return citedStudies.map(buildStudyCorpusText).join(' ');
 }
 
 function normalizeNumberToken(raw: string): string {
@@ -136,24 +155,194 @@ function normalizeNumberToken(raw: string): string {
 
 function corpusContainsNumber(corpus: string, numStr: string): boolean {
   const norm = normalizeNumberToken(numStr);
-  if (corpus.includes(norm)) return true;
+  const candidates = [norm];
   if (norm.startsWith('0.')) {
-    const withoutLeadingZero = norm.slice(1); // .05
-    if (corpus.includes(withoutLeadingZero)) return true;
+    candidates.push(norm.slice(1)); // .05
   }
-  // También comparar versión float sin ceros a la derecha (p. ej. 0.50 vs 0.5)
   const parsed = Number(norm);
   if (Number.isFinite(parsed)) {
     const compact = String(parsed);
-    if (corpus.includes(compact)) return true;
+    if (!candidates.includes(compact)) {
+      candidates.push(compact);
+    }
+  }
+
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![\\d.])${escaped}(?!\\d)`, 'i');
+    if (re.test(corpus)) return true;
+  }
+  return false;
+}
+
+const MCID_CONCEPT_REGEX =
+  /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minimamente importante/i;
+
+function corpusContainsMcidNearNumber(
+  studyCorpus: string,
+  numStr: string
+): boolean {
+  if (!MCID_CONCEPT_REGEX.test(studyCorpus)) return false;
+  const norm = normalizeNumberToken(numStr);
+  const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const numRegex = new RegExp(`(?<![\\d.])${escaped}(?!\\d)`);
+
+  for (const m of studyCorpus.matchAll(
+    /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minimamente importante/gi
+  )) {
+    const idx = m.index ?? 0;
+    const windowStart = Math.max(0, idx - 120);
+    const windowEnd = Math.min(studyCorpus.length, idx + m[0].length + 180);
+    const slice = studyCorpus.slice(windowStart, windowEnd);
+    if (numRegex.test(slice)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNumberSolelyTimeOrSampleInCorpus(
+  studyCorpus: string,
+  numStr: string
+): boolean {
+  const norm = normalizeNumberToken(numStr);
+  const parsed = Number(norm);
+  // Solo aplicar heurística de coincidencia temporal/muestral a enteros >= 5 sin decimales
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || Math.abs(parsed) < 5) {
+    return false;
+  }
+  const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const occRegex = new RegExp(`(?<![\\d.])${escaped}(?!\\d)`, 'g');
+  let sawAny = false;
+  let sawNonTimeSample = false;
+
+  for (const m of studyCorpus.matchAll(occRegex)) {
+    sawAny = true;
+    const idx = m.index ?? 0;
+    const before = studyCorpus.slice(Math.max(0, idx - 25), idx);
+    const after = studyCorpus.slice(
+      idx + m[0].length,
+      Math.min(studyCorpus.length, idx + m[0].length + 30)
+    );
+    const isSamplePrefix = /\bn\s*=\s*$/.test(before);
+    const isTimeOrSampleSuffix =
+      /^\s*(?:weeks?|wk|months?|mo|years?|yr|days?|hours?|semanas?|mes(?:es)?|anos?|dias?|patients?|participants?|subjects?|cases?|studies|trials?|pacientes)\b/.test(
+        after
+      );
+    if (!isSamplePrefix && !isTimeOrSampleSuffix) {
+      sawNonTimeSample = true;
+    }
+  }
+  return sawAny && !sawNonTimeSample;
+}
+
+const CLINICAL_SCALE_SPECS: Array<{
+  label: string;
+  claimPattern: RegExp;
+  corpusPattern: RegExp;
+}> = [
+  {
+    label: 'VAS/EVA',
+    claimPattern: /\b(?:vas|eva)\b|\bescala visual analog/i,
+    corpusPattern: /\b(?:vas|eva)\b|visual analog(?:ue)? scale|escala visual analog/i,
+  },
+  {
+    label: 'NPRS/NRS',
+    claimPattern: /\b(?:nprs|nrs)\b/i,
+    corpusPattern: /\b(?:nprs|nrs)\b|numeric(?:al)? (?:pain )?rating scale/i,
+  },
+  { label: 'VISA-P', claimPattern: /\bvisa-p\b/i, corpusPattern: /\bvisa-p\b/i },
+  { label: 'VISA-A', claimPattern: /\bvisa-a\b/i, corpusPattern: /\bvisa-a\b/i },
+  { label: 'SPADI', claimPattern: /\bspadi\b/i, corpusPattern: /\bspadi\b/i },
+  { label: 'NDI', claimPattern: /\bndi\b/i, corpusPattern: /\bndi\b|neck disability index/i },
+  { label: 'ODI', claimPattern: /\bodi\b/i, corpusPattern: /\bodi\b|oswestry disability/i },
+  { label: 'RMDQ', claimPattern: /\brmdq\b/i, corpusPattern: /\brmdq\b|roland[- ]morris/i },
+  { label: 'QuickDASH', claimPattern: /\bquickdash\b/i, corpusPattern: /\bquickdash\b/i },
+  { label: 'DASH', claimPattern: /\bdash\b/i, corpusPattern: /\bdash\b|disabilities of the arm/i },
+  { label: 'PRTEE', claimPattern: /\bprtee\b/i, corpusPattern: /\bprtee\b/i },
+  { label: 'WOMAC', claimPattern: /\bwomac\b/i, corpusPattern: /\bwomac\b/i },
+  { label: 'KOOS', claimPattern: /\bkoos\b/i, corpusPattern: /\bkoos\b/i },
+  { label: 'LEFS', claimPattern: /\blefs\b/i, corpusPattern: /\blefs\b/i },
+  { label: 'Constant-Murley', claimPattern: /\bconstant[- ]murley\b/i, corpusPattern: /\bconstant[- ]murley\b|\bcms\b/i },
+];
+
+function checkStatisticalContextCorrespondence(
+  cleanText: string,
+  studyCorpora: string[]
+): string[] {
+  const norm = normalizeForMatch(cleanText);
+  const reasons: string[] = [];
+
+  // 1. Escalas clínicas nombradas junto a un enunciado estadístico positivo
+  const isNegatedScaleMention =
+    /\b(?:no|sin|falta(?:n)?|carece(?:n)?)\s+(?:detalla|reporta|especifica|incluye|compara|aporta)/i.test(
+      norm
+    );
+  if (!isNegatedScaleMention) {
+    for (const scale of CLINICAL_SCALE_SPECS) {
+      if (scale.claimPattern.test(norm)) {
+        const anyStudyHasScale = studyCorpora.some((c) => scale.corpusPattern.test(c));
+        if (!anyStudyHasScale) {
+          reasons.push(`escala ${scale.label} no presente en los estudios citados`);
+        }
+      }
+    }
+  }
+
+  // 2. Seguimiento temporal numérico explícito unido a resultado (p. ej. "a las 52 semanas")
+  const followUpRegex =
+    /\b(?:a\s+l[ao]s|at|after|tras|follow-?up\s+(?:at|of)|seguimiento\s+(?:a|de))\s+(\d+(?:[.,]\d+)?)\s*(semanas?|weeks?|mes(?:es)?|months?|anos?|years?)\b/gi;
+  for (const m of norm.matchAll(followUpRegex)) {
+    const num = m[1];
+    const unitRaw = m[2];
+    const unitPattern = /^semana|^week/.test(unitRaw)
+      ? '(?:weeks?|wk|semanas?)'
+      : /^mes|^month/.test(unitRaw)
+        ? '(?:months?|mo|mes(?:es)?)'
+        : '(?:years?|yr|anos?)';
+    const escaped = normalizeNumberToken(num).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const corpusMatch = new RegExp(`(?<![\\d.])${escaped}\\s*-?\\s*${unitPattern}\\b`, 'i');
+    if (!studyCorpora.some((c) => corpusMatch.test(c))) {
+      reasons.push(`seguimiento ${num} ${unitRaw} no verificado en los estudios citados`);
+    }
+  }
+
+  // 3. Tamaño muestral explícito (n = X / X pacientes)
+  const sampleRegex =
+    /\bn\s*=\s*(\d+)\b|\b(\d+)\s+(?:pacientes|participantes|sujetos|patients|participants|subjects)\b/gi;
+  for (const m of norm.matchAll(sampleRegex)) {
+    const num = m[1] ?? m[2];
+    if (!num) continue;
+    if (!studyCorpora.some((c) => corpusContainsNumber(c, num))) {
+      reasons.push(`tamaño muestral (${num}) no verificado en los estudios citados`);
+    }
+  }
+
+  return Array.from(new Set(reasons));
+}
+
+function isLikelyYearOrPercentCiArtifact(
+  numStr: string,
+  aroundText: string
+): boolean {
+  const num = Number(normalizeNumberToken(numStr));
+  if (!Number.isFinite(num)) return true;
+  if (Number.isInteger(num) && num >= 1980 && num <= 2035) {
+    if (!/\b(?:puntos?|points?|mm|cm|mets?|%|vas|eva|ndi|odi|visa|spadi)\b/i.test(aroundText)) {
+      return true;
+    }
+  }
+  if ((num === 95 || num === 90) && /\b(?:ci|ic|mdc)\b/i.test(aroundText)) {
+    return true;
   }
   return false;
 }
 
 /**
- * Audita si las cifras estadísticas concretas citadas en una afirmación
- * (p-valores, IC 95%, MD, SMD, RR, OR, HR, MCID) aparecen realmente en los
- * documentos consultados de los estudios citados.
+ * Audita si las cifras estadísticas concretas citadas en una afirmación o bloque
+ * (p-valores, IC 95%, MD, SMD, RR, OR, HR, MCID/MID/MDC) aparecen realmente en los
+ * documentos consultados de los estudios citados, verificando correspondencia contextual.
  */
 export function auditStatisticalGrounding(
   claimText: string,
@@ -164,75 +353,153 @@ export function auditStatisticalGrounding(
       isGrounded: true,
       ungroundedTokens: [],
       claimsUnverifiedMcid: false,
+      contextMismatchReasons: [],
+      matchedUngroundedSpans: [],
     };
   }
 
-  const corpus = buildCitedCorpusText(citedStudies);
-  const normClaim = normalizeForMatch(claimText);
-  const ungroundedTokens: string[] = [];
+  const studyCorpora = citedStudies.map(buildStudyCorpusText);
+  const fullCorpus = studyCorpora.join(' ');
+  const rawWithoutCitations = stripCitationBracketsPreservingText(claimText);
+  const caseNormalized = normalizePreservingCase(rawWithoutCitations);
+  const normClaim = normalizeForMatch(rawWithoutCitations);
 
-  // 1. Valores p: p < 0.05, p = 0.002, p <= .01
-  for (const m of normClaim.matchAll(/\bp\s*[<>=≤≥]+\s*(\d*[.,]\d+)\b/g)) {
+  const ungroundedTokens: string[] = [];
+  const matchedUngroundedSpans: Array<{
+    token: string;
+    rawMatch: string;
+    kind: 'mcid' | 'stat' | 'context';
+  }> = [];
+  let hasAnyStatisticalClaim = false;
+
+  // 1. Valores p: p < 0.05, p = 0.002, p <= .01, valor p = 0.03
+  for (const m of normClaim.matchAll(
+    /\b(?:valor\s+)?p(?:\s*-?\s*val(?:ue|or))?\s*[<>=≤≥]+\s*(\d*[.,]\d+)\b/g
+  )) {
+    hasAnyStatisticalClaim = true;
     const num = m[1];
-    if (!corpusContainsNumber(corpus, num)) {
-      ungroundedTokens.push(m[0].trim());
+    if (!studyCorpora.some((c) => corpusContainsNumber(c, num))) {
+      const token = m[0].trim();
+      ungroundedTokens.push(token);
+      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'stat' });
     }
   }
 
-  // 2. Intervalos de confianza: 95% CI / IC 95% con límites numéricos
+  // 2. Intervalos de confianza: 95% CI / IC 95% / 90% CI con límites numéricos (mismo estudio)
   for (const m of normClaim.matchAll(
-    /(?:95%\s*(?:ci|ic)|(?:ci|ic)\s*95%)\s*[:[(]?\s*(-?\d+(?:[.,]\d+)?)\s*(?:a|to|-|,|;)\s*(-?\d+(?:[.,]\d+)?)/g
+    /(?:\d{2}%\s*(?:ci|ic)|(?:ci|ic)\s*\d{2}%)\s*[:[(]?\s*(-?\d+(?:[.,]\d+)?)\s*(?:a|to|-|,|;)\s*(-?\d+(?:[.,]\d+)?)/g
   )) {
+    hasAnyStatisticalClaim = true;
     const low = m[1];
     const high = m[2];
-    if (!corpusContainsNumber(corpus, low) || !corpusContainsNumber(corpus, high)) {
-      ungroundedTokens.push(m[0].trim());
+    const matchesSameStudy = studyCorpora.some(
+      (c) => corpusContainsNumber(c, low) && corpusContainsNumber(c, high)
+    );
+    if (!matchesSameStudy) {
+      const token = m[0].trim();
+      ungroundedTokens.push(token);
+      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'stat' });
     }
   }
 
-  // 3. Tamaños del efecto con valor numérico: MD, SMD, RR, OR, HR, d = ...
-  for (const m of normClaim.matchAll(
-    /\b(smd|md|rr|or|hr|cohen'?s?\s*d)\s*(?:=|de|:)?\s*(-?\d+(?:[.,]\d+)?)\b/g
-  )) {
-    const num = m[2];
-    if (!corpusContainsNumber(corpus, num)) {
-      ungroundedTokens.push(m[0].trim());
+  // 3. Tamaños del efecto con valor numérico: MD, WMD, SMD, RR, OR, HR, RD, Cohen's d
+  const effectRegex =
+    /\b(?:(SMD|WMD|MD|RR|OR|HR|RD)\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?)|(smd|wmd|md|rr|or|hr|rd|cohen'?s?\s*d)\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)|cohen'?s?\s*d\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?))\b/g;
+  for (const m of caseNormalized.matchAll(effectRegex)) {
+    const label = m[1] ?? m[3] ?? "Cohen's d";
+    const num = m[2] ?? m[4] ?? m[5];
+    if (!label || !num) continue;
+    hasAnyStatisticalClaim = true;
+    const groundedInStudy = studyCorpora.some(
+      (c) =>
+        corpusContainsNumber(c, num) && !isNumberSolelyTimeOrSampleInCorpus(c, num)
+    );
+    if (!groundedInStudy) {
+      const token = `${label} ${num}`.trim();
+      ungroundedTokens.push(token);
+      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'stat' });
     }
   }
 
-  // 4. Afirmación numérica o positiva de MCID cuando ningún estudio citado lo menciona
+  // 4. MCID / MID / MDC con matchAll (valor después O antes del indicador)
   let claimsUnverifiedMcid = false;
-  const numericMcid = normClaim.match(
-    /\bmcid\b[^.]{0,30}?\b(\d+(?:[.,]\d+)?)\b/
-  );
-  if (numericMcid) {
-    const hasMcidConceptInCorpus =
-      /\bmcid\b|minimal(?:ly)? clinically important|clinically important difference|minimal important change/i.test(
-        corpus
-      );
-    if (!hasMcidConceptInCorpus || !corpusContainsNumber(corpus, numericMcid[1])) {
+  const seenMcidNums = new Set<string>();
+
+  const forwardMcidRegex =
+    /\b(?:mcid|mid|mdc(?:9[05])?|diferencia minimamente importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change)|minimal detectable change)\b[^.;\n]{0,75}?\b(\d+(?:[.,]\d+)?)\b(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min)?))?/gi;
+  for (const m of normClaim.matchAll(forwardMcidRegex)) {
+    const num = m[1];
+    if (!num || isLikelyYearOrPercentCiArtifact(num, m[0])) continue;
+    hasAnyStatisticalClaim = true;
+    const normNum = normalizeNumberToken(num);
+    if (seenMcidNums.has(normNum)) continue;
+    seenMcidNums.add(normNum);
+
+    if (!studyCorpora.some((c) => corpusContainsMcidNearNumber(c, num))) {
       claimsUnverifiedMcid = true;
-      ungroundedTokens.push(`MCID ${numericMcid[1]}`);
+      const token = `MCID/MID ${num}`;
+      ungroundedTokens.push(token);
+      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'mcid' });
     }
-  } else if (
-    /\b(supera(?:ron|n)?|alcanz[oa](?:ron)?|exced[ei](?:ron)?)\b[^.]{0,35}\bmcid\b/.test(
-      normClaim
-    )
-  ) {
-    const hasMcidInCorpus =
-      /\bmcid\b|minimal(?:ly)? clinically important|clinically important difference|minimal important change/i.test(
-        corpus
-      );
-    if (!hasMcidInCorpus) {
+  }
+
+  const backwardMcidRegex =
+    /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia minimamente importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change))\b/gi;
+  for (const m of normClaim.matchAll(backwardMcidRegex)) {
+    const num = m[1];
+    if (!num || isLikelyYearOrPercentCiArtifact(num, m[0])) continue;
+    hasAnyStatisticalClaim = true;
+    const normNum = normalizeNumberToken(num);
+    if (seenMcidNums.has(normNum)) continue;
+    seenMcidNums.add(normNum);
+
+    if (!studyCorpora.some((c) => corpusContainsMcidNearNumber(c, num))) {
       claimsUnverifiedMcid = true;
-      ungroundedTokens.push('MCID no reportado en textos citados');
+      const token = `MCID/MID ${num}`;
+      ungroundedTokens.push(token);
+      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'mcid' });
     }
+  }
+
+  // Afirmación cualitativa positiva (no negada) de superación de MCID/MID/MDC sin soporte en corpus
+  if (!claimsUnverifiedMcid) {
+    for (const m of normClaim.matchAll(
+      /\b(supera(?:ron|n)?|alcanz[oa](?:ron)?|exced[ei](?:ron)?)\b[^.;\n]{0,40}\b(?:mcid|mid|mdc(?:9[05])?)\b/g
+    )) {
+      const prefixWindow = normClaim.slice(
+        Math.max(0, (m.index ?? 0) - 20),
+        m.index ?? 0
+      );
+      if (/\b(?:no|sin|ni|apenas|tampoco)\s*$/i.test(prefixWindow)) {
+        continue;
+      }
+      hasAnyStatisticalClaim = true;
+      if (!MCID_CONCEPT_REGEX.test(fullCorpus)) {
+        claimsUnverifiedMcid = true;
+        const token = 'MCID no reportado en textos citados';
+        ungroundedTokens.push(token);
+        matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'mcid' });
+      }
+    }
+  }
+
+  // 5. Correspondencia contextual (escala, unidad/seguimiento, tamaño muestral)
+  const contextMismatchReasons = hasAnyStatisticalClaim
+    ? checkStatisticalContextCorrespondence(rawWithoutCitations, studyCorpora)
+    : [];
+  for (const reason of contextMismatchReasons) {
+    ungroundedTokens.push(reason);
   }
 
   return {
-    isGrounded: ungroundedTokens.length === 0 && !claimsUnverifiedMcid,
+    isGrounded:
+      ungroundedTokens.length === 0 &&
+      !claimsUnverifiedMcid &&
+      contextMismatchReasons.length === 0,
     ungroundedTokens: Array.from(new Set(ungroundedTokens)),
     claimsUnverifiedMcid,
+    contextMismatchReasons,
+    matchedUngroundedSpans,
   };
 }
 
@@ -423,14 +690,25 @@ function sanitizeTextAgainstFabrications(
   let outOfRangeCitations = 0;
   let fabricatedIdentifiers = 0;
 
-  let cleaned = text.replace(/\[(\d+)\]/g, (full, numStr: string) => {
-    const num = Number(numStr);
-    if (!Number.isInteger(num) || num < 1 || num > maxCitationNumber) {
-      outOfRangeCitations++;
-      return '';
+  let cleaned = text.replace(
+    /\[(\d+(?:\s*,\s*\d+)*)\]/g,
+    (_full, groupStr: string) => {
+      const nums = groupStr
+        .split(',')
+        .map((part) => Number(part.trim()))
+        .filter((n) => Number.isInteger(n));
+      const kept: number[] = [];
+      for (const n of nums) {
+        if (n < 1 || n > maxCitationNumber) {
+          outOfRangeCitations++;
+        } else {
+          kept.push(n);
+        }
+      }
+      if (kept.length === 0) return '';
+      return `[${kept.join(', ')}]`;
     }
-    return full;
-  });
+  );
 
   cleaned = cleaned.replace(
     /\b10\.\d{4,9}\/[^\s,;)\]]+/gi,
@@ -457,6 +735,152 @@ function sanitizeTextAgainstFabrications(
 
   cleaned = cleaned.replace(/[ \t]{2,}/g, ' ').trim();
   return { text: cleaned, outOfRangeCitations, fabricatedIdentifiers };
+}
+
+function splitClinicalSentences(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\n') {
+      const seg = text.slice(start, i + 1);
+      if (seg.trim()) parts.push(seg);
+      start = i + 1;
+      continue;
+    }
+    if (ch === '.' || ch === '!' || ch === '?') {
+      const prev = i > 0 ? text[i - 1] : '';
+      const next = i + 1 < text.length ? text[i + 1] : '';
+      // Evitar cortar decimales (0.05) o abreviaturas comunes (et al., p. ej.)
+      if (ch === '.' && /\d/.test(prev) && /\d/.test(next)) continue;
+      const tail = text.slice(Math.max(0, i - 6), i + 1).toLowerCase();
+      if (/(?:\bet\s+al\.|p\.\s*ej\.|e\.g\.|i\.e\.|vs\.)$/.test(tail)) {
+        continue;
+      }
+      if (next === '' || /\s/.test(next)) {
+        let end = i + 1;
+        while (end < text.length && text[end] === ' ') end++;
+        parts.push(text.slice(start, end));
+        start = end;
+      }
+    }
+  }
+  if (start < text.length) {
+    parts.push(text.slice(start));
+  }
+  return parts;
+}
+
+function extractCitationNumbersFromText(text: string): number[] {
+  const nums: number[] = [];
+  for (const m of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+    for (const piece of m[1].split(',')) {
+      const n = Number(piece.trim());
+      if (Number.isInteger(n) && n >= 1) nums.push(n);
+    }
+  }
+  return Array.from(new Set(nums));
+}
+
+function neutralizeUngroundedNarrativeSentence(
+  sentence: string,
+  audit: StatisticalGroundingAudit
+): {
+  text: string;
+  actionTaken: 'neutralized_quantitative_value' | 'annotated_ungrounded';
+} {
+  let updated = sentence;
+  let changed = false;
+
+  if (audit.claimsUnverifiedMcid) {
+    const mcidNumbers = new Set(
+      (audit.matchedUngroundedSpans ?? [])
+        .filter((s) => s.kind === 'mcid')
+        .map((s) => {
+          const m = s.token.match(/(\d+(?:[.,]\d+)?)/);
+          return m ? normalizeNumberToken(m[1]) : null;
+        })
+        .filter((v): v is string => Boolean(v))
+    );
+
+    if (mcidNumbers.size > 0) {
+      // 1. Neutralizar paréntesis explicativos que fijan un umbral numérico MCID/MID/MDC no verificado
+      updated = updated.replace(
+        /\([^()]*\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante|minimal(?:ly)?\s+clinically\s+important)\b[^()]*\)/gi,
+        (parenMatch) => {
+          const parenNorm = normalizeForMatch(parenMatch);
+          const containsUnverifiedNum = Array.from(mcidNumbers).some((n) =>
+            corpusContainsNumber(parenNorm, n)
+          );
+          if (!containsUnverifiedNum) return parenMatch;
+          changed = true;
+          return '(umbral MCID/MID no especificado numéricamente en los estudios citados)';
+        }
+      );
+
+      // 2. Neutralizar menciones lineales forward (MCID/MID/MDC ... N puntos/mm/VAS)
+      updated = updated.replace(
+        /\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante)\b[^.;\n()]{0,75}?\b(\d+(?:[.,]\d+)?)(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min)?))?/gi,
+        (fullMatch, numStr: string) => {
+          if (!mcidNumbers.has(normalizeNumberToken(numStr))) return fullMatch;
+          changed = true;
+          return 'umbral MCID/MID no verificado numéricamente en los estudios citados';
+        }
+      );
+
+      // 3. Neutralizar menciones lineales backward (N puntos ... alcanzan MCID/MID)
+      updated = updated.replace(
+        /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n()\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante)\b/gi,
+        (fullMatch, numStr: string) => {
+          if (!mcidNumbers.has(normalizeNumberToken(numStr))) return fullMatch;
+          changed = true;
+          return 'un umbral clínico (MCID/MID no verificado numéricamente en los estudios citados)';
+        }
+      );
+    }
+
+    if (
+      !changed &&
+      audit.ungroundedTokens.some((t) => t.includes('MCID no reportado'))
+    ) {
+      updated = updated.replace(
+        /\b(supera(?:ron|n)?|alcanz[oa](?:ron)?|exced[ei](?:ron)?)\b([^.;\n]{0,40})\b(?:mcid|mid|mdc(?:9[05])?)\b/gi,
+        (_m, verb: string, mid: string) => {
+          changed = true;
+          return `${verb}${mid}relevancia clínica (MCID no reportado literalmente en los textos citados)`;
+        }
+      );
+    }
+  }
+
+  // Neutralizar spans estadísticos concretos (p, IC, MD, SMD, RR, OR, HR) no verificados
+  for (const span of audit.matchedUngroundedSpans ?? []) {
+    if (span.kind !== 'stat') continue;
+    const escapedRaw = span.rawMatch
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/-/g, '[-−–—]')
+      .replace(/\s+/g, '\\s+');
+    if (!escapedRaw) continue;
+    const re = new RegExp(escapedRaw, 'i');
+    if (re.test(updated)) {
+      updated = updated.replace(
+        re,
+        '[dato estadístico no verificado en los estudios citados]'
+      );
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    return { text: updated, actionTaken: 'neutralized_quantitative_value' };
+  }
+
+  const reasonNote = audit.ungroundedTokens.join('; ');
+  return {
+    text: `${updated.trimEnd()} [Nota de auditoría estadística: ${reasonNote}] `,
+    actionTaken: 'annotated_ungrounded',
+  };
 }
 
 function verifySourceSectionsAndExcerpt(
@@ -585,15 +1009,87 @@ export function validateAndSanitizeSynthesis(
     return res.text;
   };
 
+  const studyByCitationNumber = new Map<number, EligibleSynthesisStudy>();
+  for (const item of eligibleStudies) {
+    studyByCitationNumber.set(item.citationNumber, item);
+  }
+
+  let unverifiedNarrativeStatsCount = 0;
+  const unverifiedNarrativeStatsFlags: NarrativeStatisticalAuditFlag[] = [];
+
+  const auditAndSanitizeNarrativeBlock = (
+    blockKey: keyof ClinicalSynthesisBlocks,
+    rawText: string
+  ): string => {
+    const basicSanitized = sanitizeBlock(rawText);
+    const blockCitations = extractCitationNumbersFromText(basicSanitized)
+      .map((n) => studyByCitationNumber.get(n))
+      .filter((s): s is EligibleSynthesisStudy => Boolean(s));
+
+    const sentences = splitClinicalSentences(basicSanitized);
+    const processedSentences: string[] = [];
+
+    for (const sentence of sentences) {
+      if (!sentence.trim()) {
+        processedSentences.push(sentence);
+        continue;
+      }
+
+      const sentenceCitations = extractCitationNumbersFromText(sentence)
+        .map((n) => studyByCitationNumber.get(n))
+        .filter((s): s is EligibleSynthesisStudy => Boolean(s));
+
+      const targetStudies =
+        sentenceCitations.length > 0
+          ? sentenceCitations
+          : blockCitations.length > 0
+            ? blockCitations
+            : eligibleStudies;
+
+      const statsAudit = auditStatisticalGrounding(sentence, targetStudies);
+      if (statsAudit.isGrounded) {
+        processedSentences.push(sentence);
+        continue;
+      }
+
+      const neutralized = neutralizeUngroundedNarrativeSentence(
+        sentence,
+        statsAudit
+      );
+      processedSentences.push(neutralized.text);
+      unverifiedNarrativeStatsCount++;
+      unverifiedNarrativeStatsFlags.push({
+        block: blockKey,
+        ungroundedTokens: statsAudit.ungroundedTokens,
+        reason: statsAudit.claimsUnverifiedMcid
+          ? `Valor o umbral MCID/MID/MDC no verificado en los estudios citados (${statsAudit.ungroundedTokens.join(', ')})`
+          : `Cifras o correspondencia estadística no verificables literalmente en los estudios citados (${statsAudit.ungroundedTokens.join(', ')})`,
+        actionTaken: neutralized.actionTaken,
+        referencedStudyIds: targetStudies.map((s) => s.study.id),
+      });
+    }
+
+    return processedSentences
+      .join('')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+  };
+
   const sanitizedClinicalSynthesis: ClinicalSynthesisBlocks = {
-    what_we_know: sanitizeBlock(raw.clinical_synthesis.what_we_know),
-    what_we_do_not_know: sanitizeBlock(
+    what_we_know: auditAndSanitizeNarrativeBlock(
+      'what_we_know',
+      raw.clinical_synthesis.what_we_know
+    ),
+    what_we_do_not_know: auditAndSanitizeNarrativeBlock(
+      'what_we_do_not_know',
       raw.clinical_synthesis.what_we_do_not_know
     ),
-    contradictory_results: sanitizeBlock(
+    contradictory_results: auditAndSanitizeNarrativeBlock(
+      'contradictory_results',
       raw.clinical_synthesis.contradictory_results
     ),
-    statistical_vs_clinical_relevance: sanitizeBlock(
+    statistical_vs_clinical_relevance: auditAndSanitizeNarrativeBlock(
+      'statistical_vs_clinical_relevance',
       raw.clinical_synthesis.statistical_vs_clinical_relevance
     ),
   };
@@ -743,6 +1239,8 @@ export function validateAndSanitizeSynthesis(
       unverifiedStatisticalClaims,
       downgradedForLowOverlap,
       unverifiedStatsFlags,
+      unverifiedNarrativeStatsCount,
+      unverifiedNarrativeStatsFlags,
     },
   };
 }

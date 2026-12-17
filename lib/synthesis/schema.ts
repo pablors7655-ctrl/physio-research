@@ -126,6 +126,14 @@ export interface StudyCitationRef {
   consultationScope: 'abstract_only' | 'full_text_open';
 }
 
+export interface NarrativeStatisticalAuditFlag {
+  block: keyof ClinicalSynthesisBlocks;
+  ungroundedTokens: string[];
+  reason: string;
+  actionTaken: 'neutralized_quantitative_value' | 'annotated_ungrounded';
+  referencedStudyIds: string[];
+}
+
 export interface SynthesisGuardrailAudit {
   droppedOrphanClaims: number;
   removedInvalidStudyIds: number;
@@ -136,6 +144,8 @@ export interface SynthesisGuardrailAudit {
   unverifiedStatisticalClaims?: number;
   downgradedForLowOverlap?: number;
   unverifiedStatsFlags?: string[];
+  unverifiedNarrativeStatsCount?: number;
+  unverifiedNarrativeStatsFlags?: NarrativeStatisticalAuditFlag[];
 }
 
 export interface SynthesisResponsePayload {

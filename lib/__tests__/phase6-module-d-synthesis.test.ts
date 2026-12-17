@@ -328,4 +328,136 @@ describe('Fase 6 Módulo D — Trazabilidad de afirmaciones y control estadísti
     expect(txt).toContain('Evidencia indirecta');
     expect(txt).toContain('Consulta OpenAlex');
   });
+
+  it('regresión Q05: audita los 4 bloques narrativos y neutraliza MCID=15 VAS no respaldado ni por coincidencia numérica', () => {
+    // Estudio [1] menciona "15 months" de seguimiento para verificar que NO se confunde coincidencia numérica con MCID=15 VAS
+    const s1 = makeStudy({
+      id: 'pmid:1001',
+      pmid: '1001',
+      title: 'Subacromial decompression versus structured exercise therapy in shoulder pain',
+      abstract:
+        'Randomized trial with follow-up at 15 months comparing arthroscopic subacromial decompression vs exercise therapy. Pain improved slightly (MD = 3.2, 95% CI -1.1 to 7.5, p = 0.14).',
+    });
+    const s2 = makeStudy({
+      id: 'pmid:1002',
+      pmid: '1002',
+      title: 'Arthroscopic subacromial decompression for shoulder impingement: Cochrane review',
+      abstract:
+        'Systematic review of shoulder pain finding high certainty evidence of no clinically important benefit of surgery over exercise.',
+      publicationTypes: ['Systematic Review'],
+    });
+    const s3 = makeStudy({
+      id: 'pmid:1003',
+      pmid: '1003',
+      title: 'Long-term outcomes of exercise vs decompression in subacromial pain syndrome',
+      abstract:
+        'No statistically significant difference in pain VAS between surgical decompression and exercise.',
+    });
+    const { eligible } = selectEligibleStudiesForSynthesis([s1, s2, s3]);
+
+    const output: GeminiSynthesisOutput = {
+      clinical_synthesis: {
+        what_we_know:
+          'El ejercicio terapéutico obtiene resultados similares a la descompresión subacromial [1, 2, 3]. Además alcanzó SMD = 1.90 en dolor lumbar [1].',
+        what_we_do_not_know:
+          'Faltan comparaciones homogéneas a largo plazo y los abstracts no reportan comparaciones sistemáticas con MCID.',
+        contradictory_results: 'Sin contradicciones principales entre [1] y [2].',
+        statistical_vs_clinical_relevance:
+          'Los análisis estadísticos en varios estudios muestran reducciones de dolor que alcanzan significación estadística puntual (MD = 3.2, IC 95% -1.1 a 7.5, p = 0.14); sin embargo, al contrastarlas con el umbral predeterminado de la diferencia mínimamente importante (MID o MCID establecida habitualmente en 15 puntos en la escala VAS), no superan dicho criterio de relevancia clínica [1, 2, 3].',
+      },
+      claims: [
+        {
+          claim_id: 'C1',
+          claim_text:
+            'En dolor subacromial, la cirugía y el ejercicio muestran eficacia comparable [1, 2].',
+          supporting_study_ids: ['pmid:1001', 'pmid:1002'],
+          contradicting_study_ids: [],
+          evidence_relationship: 'direct_support',
+          source_location: 'abstract',
+          confidence_or_uncertainty: 'Solo abstracts consultados.',
+          explanation: 'Resultados consistentes entre el ECA y la revisión [1, 2].',
+        },
+      ],
+    };
+
+    const { sanitized, audit } = validateAndSanitizeSynthesis(output, eligible);
+
+    // 1. La cifra "15" inventada como MCID/MID en VAS queda neutralizada (incluso habiendo "15 months" en s1)
+    expect(sanitized.clinical_synthesis.statistical_vs_clinical_relevance).not.toContain('15 puntos');
+    expect(sanitized.clinical_synthesis.statistical_vs_clinical_relevance).toContain(
+      'umbral MCID/MID no especificado numéricamente en los estudios citados'
+    );
+    // 2. Se conserva la explicación clínica respaldada y las cifras SÍ respaldadas (MD = 3.2, IC 95% -1.1 a 7.5, p = 0.14)
+    expect(sanitized.clinical_synthesis.statistical_vs_clinical_relevance).toContain(
+      'no superan dicho criterio de relevancia clínica [1, 2, 3]'
+    );
+    expect(sanitized.clinical_synthesis.statistical_vs_clinical_relevance).toContain('MD = 3.2');
+    expect(sanitized.clinical_synthesis.statistical_vs_clinical_relevance).toContain('p = 0.14');
+
+    // 3. No false positive sobre frase cauta negativa en what_we_do_not_know ("no reportan ... MCID")
+    expect(sanitized.clinical_synthesis.what_we_do_not_know).toBe(
+      'Faltan comparaciones homogéneas a largo plazo y los abstracts no reportan comparaciones sistemáticas con MCID.'
+    );
+
+    // 4. Sí neutraliza SMD = 1.90 inventado en what_we_know
+    expect(sanitized.clinical_synthesis.what_we_know).not.toContain('1.90');
+    expect(sanitized.clinical_synthesis.what_we_know).toContain('dato estadístico no verificado');
+
+    // 5. Registro estructurado en guardrailAudit
+    expect(audit.unverifiedNarrativeStatsCount).toBe(2);
+    expect(audit.unverifiedNarrativeStatsFlags).toHaveLength(2);
+    expect(
+      audit.unverifiedNarrativeStatsFlags?.some(
+        (f) =>
+          f.block === 'statistical_vs_clinical_relevance' &&
+          f.actionTaken === 'neutralized_quantitative_value' &&
+          f.ungroundedTokens.some((t) => t.includes('15'))
+      )
+    ).toBe(true);
+  });
+
+  it('detecta múltiples cifras con matchAll, MID/MDC forward y backward, p/IC/RR/OR y correspondencia de escala o seguimiento', () => {
+    const study = makeStudy({
+      title: 'Exercise therapy in patellar tendinopathy: 12-week RCT',
+      abstract:
+        'Randomized trial in 64 patients at 12 weeks follow-up. VISA-P improved (MD = 14.2, 95% CI 6.1 to 22.3, p = 0.002; RR = 1.85; OR = 2.40). Reported MCID for VISA-P was 13 points.',
+    });
+    const { eligible } = selectEligibleStudiesForSynthesis([study]);
+
+    // Caso 1: todo respaldado (incluyendo MCID = 13 en VISA-P, 12 semanas, 64 pacientes, RR, OR, p)
+    const valid = auditStatisticalGrounding(
+      'En 64 pacientes a las 12 semanas, VISA-P mejoró (MD = 14.2, IC 95% 6.1 a 22.3, p = 0.002, RR = 1.85, OR = 2.40) superando los 13 puntos de MCID.',
+      eligible
+    );
+    expect(valid.isGrounded).toBe(true);
+
+    // Caso 2: múltiples cifras en la misma frase (forward MID, MDC95, backward MCID y segundo p-valor)
+    const multiBad = auditStatisticalGrounding(
+      'Mostró p = 0.002 y p = 0.041, MD = 14.2, SMD = 0.99, MID de 4.5 puntos, MDC95 = 7.2 mm y 210 METs-min/semana alcanzan MCID.',
+      eligible
+    );
+    expect(multiBad.isGrounded).toBe(false);
+    expect(multiBad.claimsUnverifiedMcid).toBe(true);
+    expect(multiBad.ungroundedTokens).toEqual(
+      expect.arrayContaining(['p = 0.041', 'SMD 0.99', 'MCID/MID 4.5', 'MCID/MID 7.2', 'MCID/MID 210'])
+    );
+    expect(multiBad.ungroundedTokens).not.toContain('p = 0.002');
+    expect(multiBad.ungroundedTokens).not.toContain('MD 14.2');
+
+    // Caso 3: escala o seguimiento incompatibles aunque los números coincidan
+    const wrongContext = auditStatisticalGrounding(
+      'A las 52 semanas la escala NDI mejoró con MD = 14.2 (IC 95% 6.1 a 22.3).',
+      eligible
+    );
+    expect(wrongContext.isGrounded).toBe(false);
+    expect(wrongContext.contextMismatchReasons?.some((r) => r.includes('NDI'))).toBe(true);
+    expect(wrongContext.contextMismatchReasons?.some((r) => r.includes('52 semanas'))).toBe(true);
+
+    // Caso 4: construcción inglesa coloquial con "or" ("3 or 4 weeks") no genera falso positivo OR
+    const benignOr = auditStatisticalGrounding(
+      'Follow-up ranged between 3 or 4 sessions without numeric threshold.',
+      eligible
+    );
+    expect(benignOr.isGrounded).toBe(true);
+  });
 });

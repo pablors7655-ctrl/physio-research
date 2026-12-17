@@ -18,6 +18,7 @@ import type { FullTextSection, NormalizedStudy } from '@/lib/types';
 export type {
   ClinicalSynthesisBlocks,
   EvidenceRelationship,
+  NarrativeStatisticalAuditFlag,
   SourceLocation,
   StudyCitationRef,
   SynthesisGuardrailAudit,

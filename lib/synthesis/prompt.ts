@@ -11,7 +11,7 @@ REGLAS ESTRICTAS DE RIGOR CIENTÍFICO (OBLIGATORIAS):
    Separa explícitamente:
    - Significación estadística (valores p y si los IC cruzan el valor nulo).
    - Magnitud del efecto (MD, SMD, RR, OR y sus unidades/escalas reales como VAS, NDI, VISA-P).
-   - Relevancia clínica (compara con MCID SOLO si aparece en los textos; PROHIBIDO inventar valores de MCID o asumir que p < 0.05 equivale a beneficio clínicamente relevante).
+   - Relevancia clínica (compara con MCID/MID/MDC SOLO si ese umbral numérico aparece literalmente en los estudios citados; PROHIBIDO añadir umbrales habituales de manuales como "15 puntos en VAS", "2 puntos en NPRS", etc., si no figuran en el texto aportado, y PROHIBIDO asumir que p < 0.05 equivale a beneficio clínicamente relevante).
    - Precisión de la estimación (amplitud de los intervalos de confianza al 95%).
    Si el abstract o texto completo no permiten verificar alguno de estos puntos, decláralo expresamente.
 5. TRAZABILIDAD POR AFIRMACIONES ("claims"):

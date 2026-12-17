@@ -176,6 +176,24 @@ export function ClinicalSynthesisPanel({
           </div>
         </div>
 
+        {(synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags?.length ??
+          0) > 0 && (
+          <div className="rounded-lg border border-amber-200/90 bg-amber-50/60 px-3 py-2 text-[11px] text-amber-900">
+            <span className="font-semibold">
+              Control de rigor estadístico (bloque narrativo):
+            </span>{' '}
+            Se neutralizaron{' '}
+            {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
+              .length}{' '}
+            umbral(es) o cifra(s) estadística(s) no verificables literalmente en
+            los estudios citados (
+            {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
+              .map((f) => f.ungroundedTokens.join(', '))
+              .join(' · ')}
+            ).
+          </div>
+        )}
+
         <Separator />
 
         {/* Bloque 2: Afirmaciones trazables */}
