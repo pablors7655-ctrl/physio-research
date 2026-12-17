@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,6 +40,7 @@ import {
   AlertTriangle,
   BookmarkCheck,
   BookmarkPlus,
+  ClipboardCheck,
   History,
   Loader2,
   LogIn,
@@ -476,6 +478,17 @@ export function PhysioSearchWorkbench({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              nativeButton={false}
+              variant="ghost"
+              size="sm"
+              className="text-xs text-slate-600 hover:text-slate-900"
+              render={<Link href="/validation" />}
+            >
+              <ClipboardCheck className="size-3.5 text-teal-700" />
+              Validación
+            </Button>
+
             {/* Historial móvil / tablet */}
             <div className="xl:hidden">
               <Sheet open={historySheetOpen} onOpenChange={setHistorySheetOpen}>

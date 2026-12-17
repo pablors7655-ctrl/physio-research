@@ -1,0 +1,1244 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { AuthSheet } from '@/components/physio/auth-sheet';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { ValidationCaseReport } from '@/lib/validation/evaluator';
+import {
+  buildDefaultRubricDimensions,
+  HUMAN_RUBRIC_DIMENSIONS,
+  VALIDATION_ERROR_TYPES,
+  type HumanReviewStatus,
+  type PersistedHumanReview,
+  type RubricDimensionKey,
+  type RubricDimensionReview,
+  type RubricRating,
+  type ValidationErrorTag,
+  type ValidationErrorType,
+} from '@/lib/validation/human-review';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  ExternalLink,
+  History,
+  Loader2,
+  LogIn,
+  LogOut,
+  Plus,
+  Save,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+
+interface HumanValidationPanelProps {
+  supabaseConfigured: boolean;
+}
+
+function getStatusBadge(status: HumanReviewStatus) {
+  switch (status) {
+    case 'approved':
+      return {
+        label: 'Aprobada',
+        className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+      };
+    case 'needs_corrections':
+      return {
+        label: 'Necesita correcciones',
+        className: 'border-rose-200 bg-rose-50 text-rose-800',
+      };
+    case 'pending':
+      return {
+        label: 'Pendiente',
+        className: 'border-amber-200 bg-amber-50 text-amber-800',
+      };
+  }
+}
+
+function getErrorTypeLabel(key: ValidationErrorType): string {
+  return (
+    VALIDATION_ERROR_TYPES.find((item) => item.key === key)?.label ?? key
+  );
+}
+
+export function HumanValidationPanel({
+  supabaseConfigured,
+}: HumanValidationPanelProps) {
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+
+  const [benchmarkVersion, setBenchmarkVersion] = useState('phase6');
+  const [sourceFile, setSourceFile] = useState<string | null>(null);
+  const [cases, setCases] = useState<ValidationCaseReport[]>([]);
+  const [reviewsByCaseId, setReviewsByCaseId] = useState<
+    Record<string, PersistedHumanReview>
+  >({});
+
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [selectedCaseId, setSelectedCaseId] = useState<string>('Q01');
+  const [highlightedClaimId, setHighlightedClaimId] = useState<string | null>(
+    null
+  );
+  const [autoChecksOpen, setAutoChecksOpen] = useState(false);
+
+  // Estado editable del formulario para el caso activo
+  const [reviewStatus, setReviewStatus] =
+    useState<HumanReviewStatus>('pending');
+  const [rubricDimensions, setRubricDimensions] = useState<
+    RubricDimensionReview[]
+  >(buildDefaultRubricDimensions());
+  const [errorTags, setErrorTags] = useState<ValidationErrorTag[]>([]);
+  const [reviewerNotes, setReviewerNotes] = useState('');
+
+  // Campos para añadir nueva etiqueta de error
+  const [newErrorType, setNewErrorType] =
+    useState<ValidationErrorType>('estudio_irrelevante');
+  const [newErrorDetail, setNewErrorDetail] = useState('');
+  const [newErrorClaimId, setNewErrorClaimId] = useState('');
+  const [newErrorStudyId, setNewErrorStudyId] = useState('');
+
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const hydrateDraftFromReview = useCallback(
+    (caseId: string, reviewMap: Record<string, PersistedHumanReview>) => {
+      const existing = reviewMap[caseId];
+      if (!existing) {
+        setReviewStatus('pending');
+        setRubricDimensions(buildDefaultRubricDimensions());
+        setErrorTags([]);
+        setReviewerNotes('');
+        return;
+      }
+
+      setReviewStatus(existing.reviewStatus);
+      const byKey = new Map(
+        existing.rubricDimensions.map((d) => [d.dimension, d])
+      );
+      setRubricDimensions(
+        HUMAN_RUBRIC_DIMENSIONS.map(
+          (def) =>
+            byKey.get(def.key) ?? {
+              dimension: def.key,
+              rating: null,
+              comment: '',
+            }
+        )
+      );
+      setErrorTags(existing.errorTags ?? []);
+      setReviewerNotes(existing.reviewerNotes ?? '');
+    },
+    []
+  );
+
+  const loadValidationWorkspace = useCallback(async () => {
+    if (!supabaseConfigured) return;
+    setLoading(true);
+    setLoadError(null);
+
+    try {
+      const [casesRes, reviewsRes] = await Promise.all([
+        fetch('/api/validation/cases'),
+        fetch('/api/validation/reviews'),
+      ]);
+
+      if (casesRes.status === 401 || reviewsRes.status === 401) {
+        setCases([]);
+        setReviewsByCaseId({});
+        return;
+      }
+
+      const casesData = (await casesRes.json()) as {
+        benchmarkVersion?: string;
+        sourceFile?: string | null;
+        cases?: ValidationCaseReport[];
+        error?: string;
+      };
+      const reviewsData = (await reviewsRes.json()) as {
+        reviews?: PersistedHumanReview[];
+        error?: string;
+      };
+
+      if (!casesRes.ok || !casesData.cases) {
+        setLoadError(casesData.error ?? 'No se pudieron cargar los casos.');
+        return;
+      }
+
+      if (!reviewsRes.ok) {
+        setLoadError(
+          reviewsData.error ?? 'No se pudieron cargar las revisiones.'
+        );
+        return;
+      }
+
+      const version = casesData.benchmarkVersion ?? 'phase6';
+      setBenchmarkVersion(version);
+      setSourceFile(casesData.sourceFile ?? null);
+      setCases(casesData.cases);
+
+      const map: Record<string, PersistedHumanReview> = {};
+      for (const rev of reviewsData.reviews ?? []) {
+        if (rev.benchmarkVersion === version || !map[rev.caseId]) {
+          map[rev.caseId] = rev;
+        }
+      }
+      setReviewsByCaseId(map);
+
+      const firstCaseId = casesData.cases[0]?.questionId ?? 'Q01';
+      setSelectedCaseId((prev) =>
+        casesData.cases!.some((c) => c.questionId === prev) ? prev : firstCaseId
+      );
+      hydrateDraftFromReview(
+        casesData.cases.some((c) => c.questionId === selectedCaseId)
+          ? selectedCaseId
+          : firstCaseId,
+        map
+      );
+    } catch {
+      setLoadError('Error de conexión al cargar el panel de validación.');
+    } finally {
+      setLoading(false);
+    }
+  }, [hydrateDraftFromReview, selectedCaseId, supabaseConfigured]);
+
+  useEffect(() => {
+    if (!supabaseConfigured) return;
+    const supabase = createSupabaseBrowserClient();
+
+    supabase.auth.getUser().then(({ data }) => {
+      const email = data.user?.email ?? null;
+      setUserEmail(email);
+      if (email) {
+        void loadValidationWorkspace();
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      const email = session?.user?.email ?? null;
+      setUserEmail(email);
+      if (email) {
+        void loadValidationWorkspace();
+      } else {
+        setCases([]);
+        setReviewsByCaseId({});
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, [loadValidationWorkspace, supabaseConfigured]);
+
+  const handleSelectCase = (caseId: string) => {
+    setSelectedCaseId(caseId);
+    setHighlightedClaimId(null);
+    setSaveMessage(null);
+    setSaveError(null);
+    hydrateDraftFromReview(caseId, reviewsByCaseId);
+  };
+
+  const handleSignOut = async () => {
+    const supabase = createSupabaseBrowserClient();
+    await supabase.auth.signOut();
+    setUserEmail(null);
+    setCases([]);
+    setReviewsByCaseId({});
+  };
+
+  const updateDimensionRating = (
+    key: RubricDimensionKey,
+    rating: RubricRating
+  ) => {
+    setRubricDimensions((prev) =>
+      prev.map((d) => (d.dimension === key ? { ...d, rating } : d))
+    );
+  };
+
+  const updateDimensionComment = (key: RubricDimensionKey, comment: string) => {
+    setRubricDimensions((prev) =>
+      prev.map((d) => (d.dimension === key ? { ...d, comment } : d))
+    );
+  };
+
+  const handleAddErrorTag = () => {
+    if (!newErrorDetail.trim()) return;
+    setErrorTags((prev) => [
+      ...prev,
+      {
+        errorType: newErrorType,
+        detail: newErrorDetail.trim(),
+        ...(newErrorClaimId.trim() ? { claimId: newErrorClaimId.trim() } : {}),
+        ...(newErrorStudyId.trim() ? { studyId: newErrorStudyId.trim() } : {}),
+      },
+    ]);
+    setNewErrorDetail('');
+    setNewErrorClaimId('');
+    setNewErrorStudyId('');
+  };
+
+  const handleRemoveErrorTag = (idx: number) => {
+    setErrorTags((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const activeCase =
+    cases.find((c) => c.questionId === selectedCaseId) ?? cases[0] ?? null;
+
+  const handleSaveReview = async () => {
+    if (!activeCase || !userEmail) return;
+    setSaving(true);
+    setSaveMessage(null);
+    setSaveError(null);
+
+    try {
+      const res = await fetch('/api/validation/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          caseId: activeCase.questionId,
+          benchmarkVersion,
+          originalQuestion: activeCase.originalQuestion,
+          reviewStatus,
+          rubricDimensions,
+          errorTags,
+          reviewerNotes,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        review?: PersistedHumanReview;
+        error?: string;
+      };
+
+      if (!res.ok || !data.review) {
+        setSaveError(data.error ?? 'No se pudo guardar la revisión.');
+        return;
+      }
+
+      setReviewsByCaseId((prev) => ({
+        ...prev,
+        [data.review!.caseId]: data.review!,
+      }));
+      setSaveMessage(
+        `Revisión de ${data.review.caseId} guardada por ${data.review.reviewerEmail ?? 'revisor autenticado'}.`
+      );
+    } catch {
+      setSaveError('Error de red al guardar la revisión en Supabase.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const highlightedClaim =
+    activeCase?.claimReferences.find(
+      (c) => c.claimId === highlightedClaimId
+    ) ?? null;
+
+  const highlightedStudyIds = new Set(
+    highlightedClaim
+      ? [
+          ...highlightedClaim.supportingStudies,
+          ...highlightedClaim.contradictingStudies,
+        ]
+      : []
+  );
+
+  const persistedReview = activeCase
+    ? reviewsByCaseId[activeCase.questionId]
+    : undefined;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50">
+      <header className="border-b border-slate-200/80 bg-white">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex size-10 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs">
+              <ClipboardCheck className="size-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-semibold tracking-tight text-slate-900">
+                  Validación Clínica Humana
+                </h1>
+                <Badge
+                  variant="outline"
+                  className="border-amber-300 bg-amber-50 text-amber-900 text-[11px]"
+                >
+                  Revisión metodológica y clínica · {benchmarkVersion}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500">
+                Auditoría humana separada de los controles automáticos (sin
+                autocertificación de IA)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              nativeButton={false}
+              variant="outline"
+              size="sm"
+              className="text-xs"
+              render={<Link href="/" />}
+            >
+              <ArrowLeft className="size-3.5" />
+              Volver al buscador
+            </Button>
+
+            {userEmail ? (
+              <>
+                <Badge
+                  variant="outline"
+                  className="border-emerald-200 bg-emerald-50 text-emerald-900 text-xs"
+                >
+                  <UserCheck className="size-3.5" />
+                  {userEmail}
+                </Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleSignOut()}
+                  className="text-xs text-slate-600"
+                >
+                  <LogOut className="size-3.5" />
+                  Salir
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAuthOpen(true)}
+                className="text-xs"
+              >
+                <LogIn className="size-3.5 text-teal-700" />
+                Iniciar sesión
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs leading-relaxed text-amber-950">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-700" />
+          <div>
+            <p className="font-semibold">
+              Principio de separación evaluación automática vs. validación clínica
+            </p>
+            <p className="mt-0.5">
+              Los controles automáticos comprueban cobertura léxica y
+              trazabilidad estructural de identificadores, pero{' '}
+              <strong>
+                nunca certifican precisión factual ni validez clínica
+              </strong>
+              . Ninguna puntuación agregada sustituye la revisión crítica de
+              un fisioterapeuta/metodólogo.
+              {sourceFile ? ` · Fuente cargada: ${sourceFile}` : ''}
+            </p>
+          </div>
+        </div>
+
+        {!supabaseConfigured ? (
+          <Card className="border-amber-200 bg-white">
+            <CardContent className="p-6 text-sm text-slate-700">
+              Supabase no está configurado en el servidor. Configura{' '}
+              <code>NEXT_PUBLIC_SUPABASE_URL</code> y{' '}
+              <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> para habilitar la
+              autenticación de revisores y la persistencia de evaluaciones.
+            </CardContent>
+          </Card>
+        ) : !userEmail ? (
+          <Card className="border-slate-200 bg-white">
+            <CardContent className="flex flex-col items-center justify-center gap-3 p-10 text-center">
+              <Activity className="size-8 text-teal-700" />
+              <h2 className="text-base font-semibold text-slate-900">
+                Acceso autenticado obligatorio para revisores clínicos
+              </h2>
+              <p className="max-w-md text-xs leading-relaxed text-slate-600">
+                Las evaluaciones humanas conservan la identidad del revisor, el
+                registro de cambios y los errores detectados mediante políticas
+                RLS en Supabase.
+              </p>
+              <Button
+                type="button"
+                onClick={() => setAuthOpen(true)}
+                className="bg-teal-700 text-white hover:bg-teal-800 text-xs"
+              >
+                <LogIn className="size-3.5" />
+                Iniciar sesión como revisor
+              </Button>
+            </CardContent>
+          </Card>
+        ) : loading ? (
+          <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-12 text-xs text-slate-600">
+            <Loader2 className="size-4 animate-spin text-teal-700" />
+            Cargando casos del benchmark y revisiones guardadas...
+          </div>
+        ) : loadError ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
+            {loadError}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Lista de las 20 preguntas */}
+            <aside className="lg:col-span-4 xl:col-span-3">
+              <Card className="border-slate-200 bg-white">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold text-slate-900">
+                    Preguntas del benchmark ({cases.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="flex max-h-[75vh] flex-col gap-2 overflow-y-auto p-3 pt-0">
+                  {cases.map((item) => {
+                    const rev = reviewsByCaseId[item.questionId];
+                    const status: HumanReviewStatus =
+                      rev?.reviewStatus ?? 'pending';
+                    const badge = getStatusBadge(status);
+                    const isSelected =
+                      activeCase?.questionId === item.questionId;
+
+                    return (
+                      <button
+                        key={item.questionId}
+                        type="button"
+                        onClick={() => handleSelectCase(item.questionId)}
+                        className={`flex flex-col gap-1 rounded-lg border p-2.5 text-left transition ${
+                          isSelected
+                            ? 'border-teal-600 bg-teal-50/60 ring-1 ring-teal-500'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs font-semibold text-slate-900">
+                            {item.questionId} · {item.area}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${badge.className}`}
+                          >
+                            {badge.label}
+                          </Badge>
+                        </div>
+                        <p className="line-clamp-2 text-[11px] text-slate-600">
+                          {item.originalQuestion}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                          <span>
+                            {item.retrievedStudiesSummary.length} estudios top
+                          </span>
+                          <span>·</span>
+                          <span>{item.claimReferences.length} claims</span>
+                          {rev && rev.errorTags.length > 0 && (
+                            <span className="font-medium text-rose-700">
+                              · {rev.errorTags.length} errores
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            </aside>
+
+            {/* Área principal de inspección y evaluación */}
+            {activeCase && (
+              <div className="flex flex-col gap-5 lg:col-span-8 xl:col-span-9">
+                {/* 1. Pregunta y estrategia */}
+                <Card className="border-slate-200 bg-white">
+                  <CardHeader className="pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Badge
+                        variant="outline"
+                        className="border-teal-200 bg-teal-50 text-teal-900 text-xs"
+                      >
+                        {activeCase.questionId} · {activeCase.area}
+                      </Badge>
+                      <Badge
+                        variant="outline"
+                        className={getStatusBadge(reviewStatus).className}
+                      >
+                        Estado revisor: {getStatusBadge(reviewStatus).label}
+                      </Badge>
+                    </div>
+                    <CardTitle className="pt-1 text-base font-semibold text-slate-900">
+                      {activeCase.originalQuestion}
+                    </CardTitle>
+                  </CardHeader>
+
+                  <CardContent className="flex flex-col gap-3 text-xs">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px]">
+                      <div>
+                        <span className="font-semibold text-slate-800">
+                          Modo de construcción:{' '}
+                        </span>
+                        <span className="font-mono text-slate-700">
+                          {activeCase.searchStrategy.queryBuilderMode ??
+                            'no registrado'}
+                        </span>
+                        {activeCase.searchStrategy.relaxedFallbackApplied && (
+                          <Badge
+                            variant="outline"
+                            className="ml-2 border-amber-300 bg-amber-50 text-amber-900 text-[10px]"
+                          >
+                            Reparación/Relajación aplicada
+                          </Badge>
+                        )}
+                      </div>
+                      {activeCase.searchStrategy.englishQuery && (
+                        <div className="mt-1">
+                          <span className="font-semibold text-slate-800">
+                            Consulta inglesa:{' '}
+                          </span>
+                          <span className="font-mono text-slate-700">
+                            {activeCase.searchStrategy.englishQuery}
+                          </span>
+                        </div>
+                      )}
+                      {activeCase.searchStrategy.meshTerms.length > 0 && (
+                        <div className="mt-1">
+                          <span className="font-semibold text-slate-800">
+                            MeSH:{' '}
+                          </span>
+                          <span className="text-slate-700">
+                            {activeCase.searchStrategy.meshTerms.join(', ')}
+                          </span>
+                        </div>
+                      )}
+                      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                        {activeCase.sourcesConsulted.map((src) => (
+                          <div
+                            key={src.source}
+                            className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+                          >
+                            <strong>{src.source}:</strong> {src.status} (
+                            {src.fetchedCount}/{src.totalFound}, {src.durationMs} ms)
+                          </div>
+                        ))}
+                      </div>
+                      {activeCase.detectedLimitations.length > 0 && (
+                        <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+                          <strong>Limitaciones detectadas:</strong>{' '}
+                          {activeCase.detectedLimitations.join(' | ')}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. Síntesis y Claims interactivos */}
+                    {activeCase.synthesisResponse ? (
+                      <div className="flex flex-col gap-3">
+                        <h3 className="font-semibold text-slate-900">
+                          Síntesis clínica generada
+                        </h3>
+                        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                            <h4 className="mb-1 text-[11px] font-semibold text-slate-900">
+                              Qué sabemos
+                            </h4>
+                            <p className="text-[11px] leading-relaxed text-slate-700">
+                              {activeCase.synthesisResponse.what_we_know}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                            <h4 className="mb-1 text-[11px] font-semibold text-slate-900">
+                              Qué no sabemos / lagunas
+                            </h4>
+                            <p className="text-[11px] leading-relaxed text-slate-700">
+                              {activeCase.synthesisResponse.what_we_do_not_know}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                            <h4 className="mb-1 text-[11px] font-semibold text-slate-900">
+                              Resultados contradictorios
+                            </h4>
+                            <p className="text-[11px] leading-relaxed text-slate-700">
+                              {activeCase.synthesisResponse.contradictory_results}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                            <h4 className="mb-1 text-[11px] font-semibold text-slate-900">
+                              Significación estadística vs. relevancia clínica
+                            </h4>
+                            <p className="text-[11px] leading-relaxed text-slate-700">
+                              {
+                                activeCase.synthesisResponse
+                                  .statistical_vs_clinical_relevance
+                              }
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-xs italic text-slate-500">
+                        Sin síntesis generada para este caso.
+                      </p>
+                    )}
+
+                    {/* Claims */}
+                    <div className="flex flex-col gap-2">
+                      <h3 className="font-semibold text-slate-900">
+                        Afirmaciones trazables ({activeCase.claimReferences.length})
+                        <span className="ml-2 text-[11px] font-normal text-slate-500">
+                          (Haz clic en una afirmación para resaltar sus
+                          estudios debajo)
+                        </span>
+                      </h3>
+                      <div className="flex flex-col gap-2">
+                        {activeCase.claimReferences.map((claim) => {
+                          const isActive =
+                            highlightedClaimId === claim.claimId;
+                          return (
+                            <button
+                              key={claim.claimId}
+                              type="button"
+                              onClick={() =>
+                                setHighlightedClaimId(
+                                  isActive ? null : claim.claimId
+                                )
+                              }
+                              className={`flex flex-col gap-1 rounded-lg border p-2.5 text-left transition ${
+                                isActive
+                                  ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-500'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-mono text-[11px] font-semibold text-slate-900">
+                                  {claim.claimId} · {claim.relationship}
+                                </span>
+                                <Badge variant="outline" className="text-[10px]">
+                                  Origen: {claim.sourceLocation}
+                                </Badge>
+                              </div>
+                              <p className="text-xs text-slate-800">
+                                {claim.claimText}
+                              </p>
+                              <p className="text-[10px] text-slate-600">
+                                <strong>Apoyo:</strong>{' '}
+                                {claim.supportingStudies.join(', ') || 'ninguno'}{' '}
+                                | <strong>Contra:</strong>{' '}
+                                {claim.contradictingStudies.join(', ') ||
+                                  'ninguno'}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                <strong>Certeza/Incertidumbre:</strong>{' '}
+                                {claim.confidenceOrUncertainty}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Estudios recuperados */}
+                    <div className="flex flex-col gap-2">
+                      <h3 className="font-semibold text-slate-900">
+                        Estudios recuperados (Top{' '}
+                        {activeCase.retrievedStudiesSummary.length})
+                      </h3>
+                      <div className="flex flex-col gap-1.5">
+                        {activeCase.retrievedStudiesSummary.map((st) => {
+                          const isLinked = highlightedStudyIds.has(st.id);
+                          const selectedRef =
+                            activeCase.selectedStudiesForSynthesis.find(
+                              (sel) => sel.studyId === st.id
+                            );
+                          const externalUrl = st.pmid
+                            ? `https://pubmed.ncbi.nlm.nih.gov/${st.pmid}/`
+                            : st.doi
+                              ? `https://doi.org/${st.doi}`
+                              : null;
+
+                          return (
+                            <div
+                              key={st.id}
+                              className={`flex flex-col gap-1 rounded-lg border p-2 text-[11px] ${
+                                isLinked
+                                  ? 'border-teal-600 bg-teal-50/70'
+                                  : 'border-slate-200 bg-slate-50/50'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-slate-900">
+                                  #{st.rank} {st.title}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  {selectedRef && (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-teal-200 bg-white text-teal-800 text-[10px]"
+                                    >
+                                      [{selectedRef.citationNumber}] en síntesis
+                                    </Badge>
+                                  )}
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px]"
+                                  >
+                                    {st.consultationScope}
+                                  </Badge>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                                <span>{st.design}</span>
+                                <span>·</span>
+                                <span>{st.year ?? 's.f.'}</span>
+                                <span>·</span>
+                                <span className="font-mono">{st.id}</span>
+                                <span>·</span>
+                                <span>{st.availability}</span>
+                                {externalUrl && (
+                                  <a
+                                    href={externalUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 text-teal-700 hover:underline"
+                                  >
+                                    Abrir fuente
+                                    <ExternalLink className="size-2.5" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Controles automáticos estrictamente separados */}
+                    <Collapsible
+                      open={autoChecksOpen}
+                      onOpenChange={setAutoChecksOpen}
+                    >
+                      <CollapsibleTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-full justify-between text-xs"
+                          />
+                        }
+                      >
+                        <span>
+                          Controles automáticos estructurales (solo referencia,
+                          no validación clínica)
+                        </span>
+                        {autoChecksOpen ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px]">
+                        <p className="mb-2 text-amber-900">
+                          {activeCase.automatedChecks.disclaimer}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div>
+                            Relevancia léxica Top-5:{' '}
+                            <strong>
+                              {activeCase.automatedChecks.top5LexicalRelevancePct}
+                              %
+                            </strong>
+                          </div>
+                          <div>
+                            SR/ECA/Guía Top-10:{' '}
+                            <strong>
+                              {activeCase.automatedChecks.top10HighHierarchyCount}
+                            </strong>
+                          </div>
+                          <div>
+                            Claims vinculados:{' '}
+                            <strong>
+                              {activeCase.automatedChecks
+                                .allClaimsLinkedToExistingStudies
+                                ? 'Sí'
+                                : 'No'}
+                            </strong>
+                          </div>
+                          <div>
+                            Cero fabricaciones guardrail:{' '}
+                            <strong>
+                              {activeCase.automatedChecks
+                                .zeroGuardrailFabrications
+                                ? 'Sí'
+                                : 'No'}
+                            </strong>
+                          </div>
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  </CardContent>
+                </Card>
+
+                {/* 3. Formulario de Rúbrica Humana (6 dimensiones + 11 errores + historial) */}
+                <Card className="border-teal-200 bg-white shadow-xs">
+                  <CardHeader className="border-b border-slate-100 bg-teal-50/40 pb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <CardTitle className="text-sm font-semibold text-slate-900">
+                        Evaluación Clínica Humana (6 dimensiones · sin
+                        autocertificación)
+                      </CardTitle>
+                      {persistedReview && (
+                        <span className="text-[11px] text-slate-600">
+                          Última actualización:{' '}
+                          {new Date(persistedReview.updatedAt).toLocaleString(
+                            'es-ES'
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="flex flex-col gap-5 p-4 text-xs">
+                    {/* 6 dimensiones */}
+                    <div className="flex flex-col gap-3">
+                      {HUMAN_RUBRIC_DIMENSIONS.map((def) => {
+                        const current = rubricDimensions.find(
+                          (d) => d.dimension === def.key
+                        ) ?? {
+                          dimension: def.key,
+                          rating: null,
+                          comment: '',
+                        };
+
+                        return (
+                          <div
+                            key={def.key}
+                            className="rounded-lg border border-slate-200 bg-slate-50/60 p-3"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <h4 className="font-semibold text-slate-900">
+                                  {def.label}
+                                </h4>
+                                <p className="text-[11px] text-slate-600">
+                                  {def.description}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {(
+                                  [
+                                    {
+                                      value: 'adecuada',
+                                      label: 'Adecuada',
+                                      activeClass:
+                                        'border-emerald-500 bg-emerald-50 text-emerald-900',
+                                    },
+                                    {
+                                      value: 'parcialmente_adecuada',
+                                      label: 'Parcialmente adecuada',
+                                      activeClass:
+                                        'border-amber-500 bg-amber-50 text-amber-900',
+                                    },
+                                    {
+                                      value: 'inadecuada',
+                                      label: 'Inadecuada',
+                                      activeClass:
+                                        'border-rose-500 bg-rose-50 text-rose-900',
+                                    },
+                                  ] as const
+                                ).map((opt) => (
+                                  <Button
+                                    key={opt.value}
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() =>
+                                      updateDimensionRating(def.key, opt.value)
+                                    }
+                                    className={
+                                      current.rating === opt.value
+                                        ? opt.activeClass
+                                        : 'bg-white text-slate-600'
+                                    }
+                                  >
+                                    {opt.label}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <Input
+                              value={current.comment}
+                              onChange={(e) =>
+                                updateDimensionComment(def.key, e.target.value)
+                              }
+                              placeholder={`Observaciones del revisor sobre ${def.label.toLowerCase()}...`}
+                              className="mt-2 h-8 bg-white text-xs"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <Separator />
+
+                    {/* Clasificación de errores (11 tipos) */}
+                    <div className="flex flex-col gap-3">
+                      <div>
+                        <h4 className="font-semibold text-slate-900">
+                          Registro de errores detectados (11 categorías)
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          Documenta cada fallo científico o metodológico para
+                          trazar patrones de mejora.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-12">
+                        <div className="sm:col-span-4">
+                          <Select
+                            value={newErrorType}
+                            onValueChange={(v) =>
+                              v && setNewErrorType(v as ValidationErrorType)
+                            }
+                          >
+                            <SelectTrigger className="h-8 bg-white text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {VALIDATION_ERROR_TYPES.map((errDef) => (
+                                <SelectItem key={errDef.key} value={errDef.key}>
+                                  {errDef.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="sm:col-span-4">
+                          <Input
+                            value={newErrorDetail}
+                            onChange={(e) => setNewErrorDetail(e.target.value)}
+                            placeholder="Detalle concreto del error..."
+                            className="h-8 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Input
+                            value={newErrorClaimId}
+                            onChange={(e) => setNewErrorClaimId(e.target.value)}
+                            placeholder="Claim (ej. C1)"
+                            className="h-8 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={handleAddErrorTag}
+                            disabled={!newErrorDetail.trim()}
+                            className="h-8 w-full text-xs"
+                          >
+                            <Plus className="size-3.5" />
+                            Añadir error
+                          </Button>
+                        </div>
+                      </div>
+
+                      {errorTags.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          {errorTags.map((tag, idx) => (
+                            <div
+                              key={`${tag.errorType}-${idx}`}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px]"
+                            >
+                              <div>
+                                <span className="font-semibold text-rose-900">
+                                  {getErrorTypeLabel(tag.errorType)}:
+                                </span>{' '}
+                                <span className="text-slate-800">
+                                  {tag.detail}
+                                </span>
+                                {tag.claimId && (
+                                  <span className="ml-2 font-mono text-[10px] text-slate-600">
+                                    [{tag.claimId}]
+                                  </span>
+                                )}
+                                {tag.studyId && (
+                                  <span className="ml-1 font-mono text-[10px] text-slate-600">
+                                    ({tag.studyId})
+                                  </span>
+                                )}
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => handleRemoveErrorTag(idx)}
+                                className="text-rose-700 hover:bg-rose-100"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <Separator />
+
+                    {/* Observaciones globales + Estado + Guardar */}
+                    <div className="flex flex-col gap-3">
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-900">
+                          Observaciones generales del revisor
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={reviewerNotes}
+                          onChange={(e) => setReviewerNotes(e.target.value)}
+                          placeholder="Conclusiones metodológicas de la revisión, comparativa entre estudios pivotales o ajustes requeridos..."
+                          className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-800">
+                            Dictamen de revisión:
+                          </span>
+                          {(
+                            [
+                              { value: 'pending', label: 'Pendiente' },
+                              { value: 'approved', label: 'Aprobada' },
+                              {
+                                value: 'needs_corrections',
+                                label: 'Necesita correcciones',
+                              },
+                            ] as const
+                          ).map((st) => (
+                            <Button
+                              key={st.value}
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setReviewStatus(st.value)}
+                              className={
+                                reviewStatus === st.value
+                                  ? `${getStatusBadge(st.value).className} font-semibold`
+                                  : 'bg-white text-slate-600 text-xs'
+                              }
+                            >
+                              {st.label}
+                            </Button>
+                          ))}
+                        </div>
+
+                        <Button
+                          type="button"
+                          onClick={() => void handleSaveReview()}
+                          disabled={saving}
+                          className="bg-teal-700 text-white hover:bg-teal-800 text-xs"
+                        >
+                          {saving ? (
+                            <>
+                              <Loader2 className="size-3.5 animate-spin" />
+                              Guardando revisión...
+                            </>
+                          ) : (
+                            <>
+                              <Save className="size-3.5" />
+                              Guardar revisión clínica
+                            </>
+                          )}
+                        </Button>
+                      </div>
+
+                      {saveMessage && (
+                        <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
+                          <CheckCircle2 className="size-3.5 shrink-0" />
+                          <span>{saveMessage}</span>
+                        </div>
+                      )}
+                      {saveError && (
+                        <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] text-red-800">
+                          <AlertTriangle className="size-3.5 shrink-0" />
+                          <span>{saveError}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Historial de cambios persistido */}
+                    {persistedReview &&
+                      persistedReview.revisionHistory.length > 0 && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                          <h4 className="mb-1.5 flex items-center gap-1.5 font-semibold text-slate-800">
+                            <History className="size-3.5 text-teal-700" />
+                            Historial de cambios del revisor (
+                            {persistedReview.revisionHistory.length})
+                          </h4>
+                          <div className="flex flex-col gap-1 text-[11px] text-slate-600">
+                            {persistedReview.revisionHistory
+                              .slice()
+                              .reverse()
+                              .map((entry, idx) => (
+                                <div key={`${entry.timestamp}-${idx}`}>
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {new Date(entry.timestamp).toLocaleString(
+                                      'es-ES'
+                                    )}
+                                  </span>{' '}
+                                  ·{' '}
+                                  <strong>
+                                    {entry.reviewerEmail ?? entry.reviewerId}
+                                  </strong>{' '}
+                                  — {entry.summary}
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+                  </CardContent>
+                </Card>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      <AuthSheet
+        open={authOpen}
+        onOpenChange={setAuthOpen}
+        supabaseConfigured={supabaseConfigured}
+        onAuthenticated={() => void loadValidationWorkspace()}
+      />
+    </div>
+  );
+}
