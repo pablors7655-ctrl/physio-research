@@ -20,6 +20,7 @@ interface RawReviewRow {
   rubric_dimensions: RubricDimensionReview[];
   error_tags: ValidationErrorTag[];
   reviewer_notes: string;
+  correction_recommendation?: string | null;
   reviewer_id: string;
   reviewer_email: string | null;
   revision_history: RevisionHistoryEntry[];
@@ -37,8 +38,14 @@ function mapReviewRow(row: RawReviewRow): PersistedHumanReview {
     rubricDimensions: Array.isArray(row.rubric_dimensions)
       ? row.rubric_dimensions
       : [],
-    errorTags: Array.isArray(row.error_tags) ? row.error_tags : [],
+    errorTags: Array.isArray(row.error_tags)
+      ? row.error_tags.map((t) => ({
+          ...t,
+          severity: t.severity ?? 'moderate',
+        }))
+      : [],
     reviewerNotes: row.reviewer_notes ?? '',
+    correctionRecommendation: row.correction_recommendation ?? '',
     reviewerId: row.reviewer_id,
     reviewerEmail: row.reviewer_email ?? null,
     revisionHistory: Array.isArray(row.revision_history)
@@ -90,15 +97,15 @@ export async function GET(request: NextRequest) {
   let query = supabase
     .from('clinical_validation_reviews')
     .select(
-      'id, case_id, benchmark_version, original_question, review_status, rubric_dimensions, error_tags, reviewer_notes, reviewer_id, reviewer_email, revision_history, created_at, updated_at'
+      'id, case_id, benchmark_version, original_question, review_status, rubric_dimensions, error_tags, reviewer_notes, correction_recommendation, reviewer_id, reviewer_email, revision_history, created_at, updated_at'
     )
-    .order('case_id', { ascending: true });
+    .eq('reviewer_id', user.id);
 
   if (benchmarkVersion) {
     query = query.eq('benchmark_version', benchmarkVersion);
   }
 
-  const { data, error } = await query;
+  const { data, error } = await query.order('case_id', { ascending: true });
   if (error) {
     return Response.json(
       { error: `Error al cargar revisiones clínicas: ${error.message}` },
@@ -170,13 +177,20 @@ export async function POST(request: Request) {
   const payload = parsed.data;
 
   // Recuperar revisión previa del mismo revisor para mantener auditoría de cambios
-  const { data: existingRow } = await supabase
+  const { data: existingRow, error: lookupError } = await supabase
     .from('clinical_validation_reviews')
     .select('id, review_status, revision_history')
     .eq('case_id', payload.caseId)
     .eq('benchmark_version', payload.benchmarkVersion)
     .eq('reviewer_id', user.id)
     .maybeSingle();
+
+  if (lookupError) {
+    return Response.json(
+      { error: `Error al verificar revisión existente: ${lookupError.message}` },
+      { status: 500 }
+    );
+  }
 
   const previousStatus =
     (existingRow?.review_status as HumanReviewStatus | undefined) ?? null;
@@ -206,6 +220,7 @@ export async function POST(request: Request) {
         rubric_dimensions: payload.rubricDimensions,
         error_tags: payload.errorTags,
         reviewer_notes: payload.reviewerNotes,
+        correction_recommendation: payload.correctionRecommendation,
         reviewer_id: user.id,
         reviewer_email: user.email ?? null,
         revision_history: nextHistory,
@@ -215,7 +230,7 @@ export async function POST(request: Request) {
       }
     )
     .select(
-      'id, case_id, benchmark_version, original_question, review_status, rubric_dimensions, error_tags, reviewer_notes, reviewer_id, reviewer_email, revision_history, created_at, updated_at'
+      'id, case_id, benchmark_version, original_question, review_status, rubric_dimensions, error_tags, reviewer_notes, correction_recommendation, reviewer_id, reviewer_email, revision_history, created_at, updated_at'
     )
     .single();
 

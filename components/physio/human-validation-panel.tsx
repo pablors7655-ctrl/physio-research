@@ -29,8 +29,17 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { ValidationCaseReport } from '@/lib/validation/evaluator';
 import {
   buildDefaultRubricDimensions,
+  computeValidationProgress,
+  formatHumanReviewsAsJson,
+  formatHumanReviewsAsMarkdown,
+  getErrorSeverityLabel,
+  getValidationErrorLabel,
   HUMAN_RUBRIC_DIMENSIONS,
+  normalizeWorkflowReviewState,
+  RUBRIC_RATING_SCALE,
+  VALIDATION_ERROR_SEVERITIES,
   VALIDATION_ERROR_TYPES,
+  type ErrorSeverity,
   type HumanReviewStatus,
   type PersistedHumanReview,
   type RubricDimensionKey,
@@ -47,6 +56,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Download,
   ExternalLink,
   History,
   Loader2,
@@ -67,26 +77,56 @@ function getStatusBadge(status: HumanReviewStatus) {
   switch (status) {
     case 'approved':
       return {
-        label: 'Aprobada',
+        label: 'Revisado · Aprobada',
         className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
       };
     case 'needs_corrections':
       return {
-        label: 'Necesita correcciones',
+        label: 'Revisado · Necesita correcciones',
         className: 'border-rose-200 bg-rose-50 text-rose-800',
       };
-    case 'pending':
+    case 'reviewed':
       return {
-        label: 'Pendiente',
+        label: 'Revisado',
+        className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+      };
+    case 'in_progress':
+      return {
+        label: 'En revisión',
+        className: 'border-sky-200 bg-sky-50 text-sky-800',
+      };
+    case 'pending':
+    case 'pending_human_review':
+      return {
+        label: 'Pendiente de revisión',
         className: 'border-amber-200 bg-amber-50 text-amber-800',
       };
   }
 }
 
-function getErrorTypeLabel(key: ValidationErrorType): string {
-  return (
-    VALIDATION_ERROR_TYPES.find((item) => item.key === key)?.label ?? key
-  );
+function getSeverityBadgeClass(severity: ErrorSeverity = 'moderate'): string {
+  switch (severity) {
+    case 'critical':
+      return 'border-red-400 bg-red-100 text-red-950 font-semibold';
+    case 'high':
+      return 'border-rose-300 bg-rose-100 text-rose-900';
+    case 'moderate':
+      return 'border-amber-300 bg-amber-50 text-amber-900';
+    case 'low':
+      return 'border-slate-300 bg-white text-slate-700';
+  }
+}
+
+function triggerFileDownload(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
 }
 
 export function HumanValidationPanel({
@@ -113,17 +153,21 @@ export function HumanValidationPanel({
 
   // Estado editable del formulario para el caso activo
   const [reviewStatus, setReviewStatus] =
-    useState<HumanReviewStatus>('pending');
+    useState<HumanReviewStatus>('pending_human_review');
   const [rubricDimensions, setRubricDimensions] = useState<
     RubricDimensionReview[]
   >(buildDefaultRubricDimensions());
   const [errorTags, setErrorTags] = useState<ValidationErrorTag[]>([]);
   const [reviewerNotes, setReviewerNotes] = useState('');
+  const [correctionRecommendation, setCorrectionRecommendation] = useState('');
 
   // Campos para añadir nueva etiqueta de error
   const [newErrorType, setNewErrorType] =
-    useState<ValidationErrorType>('estudio_irrelevante');
+    useState<ValidationErrorType>('cita_inexistente');
+  const [newErrorSeverity, setNewErrorSeverity] =
+    useState<ErrorSeverity>('moderate');
   const [newErrorDetail, setNewErrorDetail] = useState('');
+  const [newErrorRecommendation, setNewErrorRecommendation] = useState('');
   const [newErrorClaimId, setNewErrorClaimId] = useState('');
   const [newErrorStudyId, setNewErrorStudyId] = useState('');
 
@@ -135,10 +179,11 @@ export function HumanValidationPanel({
     (caseId: string, reviewMap: Record<string, PersistedHumanReview>) => {
       const existing = reviewMap[caseId];
       if (!existing) {
-        setReviewStatus('pending');
+        setReviewStatus('pending_human_review');
         setRubricDimensions(buildDefaultRubricDimensions());
         setErrorTags([]);
         setReviewerNotes('');
+        setCorrectionRecommendation('');
         return;
       }
 
@@ -156,8 +201,14 @@ export function HumanValidationPanel({
             }
         )
       );
-      setErrorTags(existing.errorTags ?? []);
+      setErrorTags(
+        (existing.errorTags ?? []).map((tag) => ({
+          ...tag,
+          severity: tag.severity ?? 'moderate',
+        }))
+      );
       setReviewerNotes(existing.reviewerNotes ?? '');
+      setCorrectionRecommendation(existing.correctionRecommendation ?? '');
     },
     []
   );
@@ -297,12 +348,17 @@ export function HumanValidationPanel({
       ...prev,
       {
         errorType: newErrorType,
+        severity: newErrorSeverity,
         detail: newErrorDetail.trim(),
+        ...(newErrorRecommendation.trim()
+          ? { recommendation: newErrorRecommendation.trim() }
+          : {}),
         ...(newErrorClaimId.trim() ? { claimId: newErrorClaimId.trim() } : {}),
         ...(newErrorStudyId.trim() ? { studyId: newErrorStudyId.trim() } : {}),
       },
     ]);
     setNewErrorDetail('');
+    setNewErrorRecommendation('');
     setNewErrorClaimId('');
     setNewErrorStudyId('');
   };
@@ -314,8 +370,45 @@ export function HumanValidationPanel({
   const activeCase =
     cases.find((c) => c.questionId === selectedCaseId) ?? cases[0] ?? null;
 
+  const persistedReviewsList = Object.values(reviewsByCaseId);
+  const progressSummary = computeValidationProgress(
+    cases.map((c) => c.questionId),
+    persistedReviewsList
+  );
+
+  const handleExportJson = () => {
+    if (persistedReviewsList.length === 0) return;
+    const json = formatHumanReviewsAsJson(persistedReviewsList, progressSummary);
+    triggerFileDownload(
+      `physioresearch-human-validation-${benchmarkVersion}.json`,
+      json,
+      'application/json;charset=utf-8'
+    );
+  };
+
+  const handleExportMarkdown = () => {
+    if (persistedReviewsList.length === 0) return;
+    const md = formatHumanReviewsAsMarkdown(persistedReviewsList, progressSummary);
+    triggerFileDownload(
+      `physioresearch-human-validation-${benchmarkVersion}.md`,
+      md,
+      'text/markdown;charset=utf-8'
+    );
+  };
+
   const handleSaveReview = async () => {
     if (!activeCase || !userEmail) return;
+
+    if (
+      normalizeWorkflowReviewState(reviewStatus) === 'reviewed' &&
+      rubricDimensions.some((d) => d.rating === null)
+    ) {
+      setSaveError(
+        'Para guardar un caso como revisado, debes puntuar las 6 dimensiones clínicas (o guárdalo como "En revisión").'
+      );
+      return;
+    }
+
     setSaving(true);
     setSaveMessage(null);
     setSaveError(null);
@@ -332,6 +425,7 @@ export function HumanValidationPanel({
           rubricDimensions,
           errorTags,
           reviewerNotes,
+          correctionRecommendation,
         }),
       });
 
@@ -513,7 +607,97 @@ export function HumanValidationPanel({
             {loadError}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <>
+            {/* Resumen de progreso derivado únicamente de revisiones guardadas en Supabase */}
+            <Card className="border-slate-200 bg-white shadow-xs">
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-sm font-semibold text-slate-900">
+                      Progreso de Validación Clínica ({progressSummary.progressPercent}% revisado)
+                    </CardTitle>
+                    <p className="text-[11px] text-slate-500">
+                      Calculado exclusivamente a partir de revisiones humanas
+                      guardadas en Supabase (los casos abiertos sin guardar no
+                      se contabilizan).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={persistedReviewsList.length === 0}
+                      onClick={handleExportJson}
+                      className="text-xs"
+                    >
+                      <Download className="size-3.5" />
+                      Exportar JSON ({persistedReviewsList.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={persistedReviewsList.length === 0}
+                      onClick={handleExportMarkdown}
+                      className="text-xs"
+                    >
+                      <Download className="size-3.5" />
+                      Exportar Markdown ({persistedReviewsList.length})
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3 pt-1">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-teal-600 transition-all"
+                    style={{ width: `${progressSummary.progressPercent}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-6">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                    <span className="text-[10px] text-slate-500">Total casos</span>
+                    <p className="text-base font-semibold text-slate-900">
+                      {progressSummary.totalCases}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                    <span className="text-[10px] text-amber-800">Pendientes</span>
+                    <p className="text-base font-semibold text-amber-950">
+                      {progressSummary.pendingReview}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2">
+                    <span className="text-[10px] text-sky-800">En revisión</span>
+                    <p className="text-base font-semibold text-sky-950">
+                      {progressSummary.inProgress}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                    <span className="text-[10px] text-emerald-800">Revisados</span>
+                    <p className="text-base font-semibold text-emerald-950">
+                      {progressSummary.reviewed}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-red-200 bg-red-50/70 px-3 py-2">
+                    <span className="text-[10px] text-red-800">Errores críticos</span>
+                    <p className="text-base font-semibold text-red-950">
+                      {progressSummary.casesWithCriticalErrors}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2">
+                    <span className="text-[10px] text-teal-800">Progreso</span>
+                    <p className="text-base font-semibold text-teal-950">
+                      {progressSummary.progressPercent}%
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Lista de las 20 preguntas */}
             <aside className="lg:col-span-4 xl:col-span-3">
               <Card className="border-slate-200 bg-white">
@@ -526,8 +710,13 @@ export function HumanValidationPanel({
                   {cases.map((item) => {
                     const rev = reviewsByCaseId[item.questionId];
                     const status: HumanReviewStatus =
-                      rev?.reviewStatus ?? 'pending';
+                      rev?.reviewStatus ?? 'pending_human_review';
                     const badge = getStatusBadge(status);
+                    const hasCritical = Boolean(
+                      rev?.errorTags.some(
+                        (e) => (e.severity ?? 'moderate') === 'critical'
+                      )
+                    );
                     const isSelected =
                       activeCase?.questionId === item.questionId;
 
@@ -563,8 +752,13 @@ export function HumanValidationPanel({
                           <span>·</span>
                           <span>{item.claimReferences.length} claims</span>
                           {rev && rev.errorTags.length > 0 && (
-                            <span className="font-medium text-rose-700">
+                            <span
+                              className={`font-medium ${
+                                hasCritical ? 'text-red-800' : 'text-rose-700'
+                              }`}
+                            >
                               · {rev.errorTags.length} errores
+                              {hasCritical ? ' (crítico)' : ''}
                             </span>
                           )}
                         </div>
@@ -926,6 +1120,19 @@ export function HumanValidationPanel({
                   </CardHeader>
 
                   <CardContent className="flex flex-col gap-5 p-4 text-xs">
+                    {/* Escala explícita de valoración */}
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700">
+                      <span className="font-semibold text-slate-900">
+                        Escala de evaluación por dimensión (0–2):{' '}
+                      </span>
+                      {RUBRIC_RATING_SCALE.map((item, idx) => (
+                        <span key={item.value}>
+                          {idx > 0 ? ' · ' : ''}
+                          <strong>{item.label}:</strong> {item.description}
+                        </span>
+                      ))}
+                    </div>
+
                     {/* 6 dimensiones */}
                     <div className="flex flex-col gap-3">
                       {HUMAN_RUBRIC_DIMENSIONS.map((def) => {
@@ -952,45 +1159,33 @@ export function HumanValidationPanel({
                                 </p>
                               </div>
                               <div className="flex flex-wrap gap-1.5">
-                                {(
-                                  [
-                                    {
-                                      value: 'adecuada',
-                                      label: 'Adecuada',
-                                      activeClass:
-                                        'border-emerald-500 bg-emerald-50 text-emerald-900',
-                                    },
-                                    {
-                                      value: 'parcialmente_adecuada',
-                                      label: 'Parcialmente adecuada',
-                                      activeClass:
-                                        'border-amber-500 bg-amber-50 text-amber-900',
-                                    },
-                                    {
-                                      value: 'inadecuada',
-                                      label: 'Inadecuada',
-                                      activeClass:
-                                        'border-rose-500 bg-rose-50 text-rose-900',
-                                    },
-                                  ] as const
-                                ).map((opt) => (
-                                  <Button
-                                    key={opt.value}
-                                    type="button"
-                                    variant="outline"
-                                    size="xs"
-                                    onClick={() =>
-                                      updateDimensionRating(def.key, opt.value)
-                                    }
-                                    className={
-                                      current.rating === opt.value
-                                        ? opt.activeClass
-                                        : 'bg-white text-slate-600'
-                                    }
-                                  >
-                                    {opt.label}
-                                  </Button>
-                                ))}
+                                {RUBRIC_RATING_SCALE.map((opt) => {
+                                  const activeClass =
+                                    opt.value === 'adecuada'
+                                      ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                                      : opt.value === 'parcialmente_adecuada'
+                                        ? 'border-amber-500 bg-amber-50 text-amber-900'
+                                        : 'border-rose-500 bg-rose-50 text-rose-900';
+
+                                  return (
+                                    <Button
+                                      key={opt.value}
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      onClick={() =>
+                                        updateDimensionRating(def.key, opt.value)
+                                      }
+                                      className={
+                                        current.rating === opt.value
+                                          ? activeClass
+                                          : 'bg-white text-slate-600'
+                                      }
+                                    >
+                                      {opt.label}
+                                    </Button>
+                                  );
+                                })}
                               </div>
                             </div>
 
@@ -1009,15 +1204,15 @@ export function HumanValidationPanel({
 
                     <Separator />
 
-                    {/* Clasificación de errores (11 tipos) */}
+                    {/* Clasificación de errores y severidad */}
                     <div className="flex flex-col gap-3">
                       <div>
                         <h4 className="font-semibold text-slate-900">
-                          Registro de errores detectados (11 categorías)
+                          Registro de errores detectados ({VALIDATION_ERROR_TYPES.length} categorías)
                         </h4>
                         <p className="text-[11px] text-slate-500">
-                          Documenta cada fallo científico o metodológico para
-                          trazar patrones de mejora.
+                          Documenta cada fallo científico o metodológico, su
+                          severidad y recomendación de corrección.
                         </p>
                       </div>
 
@@ -1041,6 +1236,25 @@ export function HumanValidationPanel({
                             </SelectContent>
                           </Select>
                         </div>
+                        <div className="sm:col-span-2">
+                          <Select
+                            value={newErrorSeverity}
+                            onValueChange={(v) =>
+                              v && setNewErrorSeverity(v as ErrorSeverity)
+                            }
+                          >
+                            <SelectTrigger className="h-8 bg-white text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {VALIDATION_ERROR_SEVERITIES.map((sev) => (
+                                <SelectItem key={sev.key} value={sev.key}>
+                                  Severidad: {sev.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
                         <div className="sm:col-span-4">
                           <Input
                             value={newErrorDetail}
@@ -1054,6 +1268,24 @@ export function HumanValidationPanel({
                             value={newErrorClaimId}
                             onChange={(e) => setNewErrorClaimId(e.target.value)}
                             placeholder="Claim (ej. C1)"
+                            className="h-8 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <Input
+                            value={newErrorStudyId}
+                            onChange={(e) => setNewErrorStudyId(e.target.value)}
+                            placeholder="Estudio ID opcional (ej. pmid:12345)"
+                            className="h-8 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-6">
+                          <Input
+                            value={newErrorRecommendation}
+                            onChange={(e) =>
+                              setNewErrorRecommendation(e.target.value)
+                            }
+                            placeholder="Recomendación específica de corrección..."
                             className="h-8 bg-white text-xs"
                           />
                         </div>
@@ -1074,73 +1306,120 @@ export function HumanValidationPanel({
 
                       {errorTags.length > 0 && (
                         <div className="flex flex-col gap-1.5">
-                          {errorTags.map((tag, idx) => (
-                            <div
-                              key={`${tag.errorType}-${idx}`}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px]"
-                            >
-                              <div>
-                                <span className="font-semibold text-rose-900">
-                                  {getErrorTypeLabel(tag.errorType)}:
-                                </span>{' '}
-                                <span className="text-slate-800">
-                                  {tag.detail}
-                                </span>
-                                {tag.claimId && (
-                                  <span className="ml-2 font-mono text-[10px] text-slate-600">
-                                    [{tag.claimId}]
-                                  </span>
-                                )}
-                                {tag.studyId && (
-                                  <span className="ml-1 font-mono text-[10px] text-slate-600">
-                                    ({tag.studyId})
-                                  </span>
-                                )}
-                              </div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                onClick={() => handleRemoveErrorTag(idx)}
-                                className="text-rose-700 hover:bg-rose-100"
+                          {errorTags.map((tag, idx) => {
+                            const sev = tag.severity ?? 'moderate';
+                            return (
+                              <div
+                                key={`${tag.errorType}-${idx}`}
+                                className="flex items-start justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px]"
                               >
-                                <Trash2 className="size-3.5" />
-                              </Button>
-                            </div>
-                          ))}
+                                <div className="flex flex-col gap-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${getSeverityBadgeClass(sev)}`}
+                                    >
+                                      {getErrorSeverityLabel(sev)}
+                                    </Badge>
+                                    <span className="font-semibold text-rose-900">
+                                      {getValidationErrorLabel(tag.errorType)}:
+                                    </span>
+                                    <span className="text-slate-800">
+                                      {tag.detail}
+                                    </span>
+                                    {tag.claimId && (
+                                      <span className="font-mono text-[10px] text-slate-600">
+                                        [{tag.claimId}]
+                                      </span>
+                                    )}
+                                    {tag.studyId && (
+                                      <span className="font-mono text-[10px] text-slate-600">
+                                        ({tag.studyId})
+                                      </span>
+                                    )}
+                                  </div>
+                                  {tag.recommendation && (
+                                    <p className="text-[10px] text-slate-700">
+                                      <strong>Recomendación:</strong>{' '}
+                                      {tag.recommendation}
+                                    </p>
+                                  )}
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => handleRemoveErrorTag(idx)}
+                                  className="text-rose-700 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
 
                     <Separator />
 
-                    {/* Observaciones globales + Estado + Guardar */}
+                    {/* Observaciones globales + Recomendación + Estado + Guardar */}
                     <div className="flex flex-col gap-3">
-                      <div>
-                        <label className="mb-1 block font-semibold text-slate-900">
-                          Observaciones generales del revisor
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={reviewerNotes}
-                          onChange={(e) => setReviewerNotes(e.target.value)}
-                          placeholder="Conclusiones metodológicas de la revisión, comparativa entre estudios pivotales o ajustes requeridos..."
-                          className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
-                        />
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-900">
+                            Observaciones generales del revisor
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={reviewerNotes}
+                            onChange={(e) => setReviewerNotes(e.target.value)}
+                            placeholder="Conclusiones metodológicas de la revisión, comparativa entre estudios pivotales o análisis crítico..."
+                            className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-900">
+                            Recomendación de corrección
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={correctionRecommendation}
+                            onChange={(e) =>
+                              setCorrectionRecommendation(e.target.value)
+                            }
+                            placeholder="Cambios recomendados sobre la consulta, selección de estudios, claims o interpretación clínica..."
+                            className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 focus:border-teal-600 focus:outline-none"
+                          />
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-slate-800">
-                            Dictamen de revisión:
+                            Estado de revisión:
                           </span>
                           {(
                             [
-                              { value: 'pending', label: 'Pendiente' },
-                              { value: 'approved', label: 'Aprobada' },
+                              {
+                                value: 'pending_human_review',
+                                label: 'Pendiente',
+                              },
+                              {
+                                value: 'in_progress',
+                                label: 'En revisión',
+                              },
+                              {
+                                value: 'reviewed',
+                                label: 'Revisado',
+                              },
+                              {
+                                value: 'approved',
+                                label: 'Revisado · Aprobada',
+                              },
                               {
                                 value: 'needs_corrections',
-                                label: 'Necesita correcciones',
+                                label: 'Revisado · Necesita correcciones',
                               },
                             ] as const
                           ).map((st) => (
@@ -1230,6 +1509,7 @@ export function HumanValidationPanel({
               </div>
             )}
           </div>
+          </>
         )}
       </main>
 
