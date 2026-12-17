@@ -203,6 +203,8 @@ export async function POST(request: Request) {
       contradicting_study_ids: claim.contradicting_study_ids,
       evidence_relationship: claim.evidence_relationship,
       source_location: claim.source_location,
+      source_sections: claim.source_sections ?? [],
+      evidence_excerpt: claim.evidence_excerpt ?? null,
       confidence_or_uncertainty: claim.confidence_or_uncertainty,
       explanation: claim.explanation,
       sort_order: index,

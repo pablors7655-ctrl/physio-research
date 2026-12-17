@@ -64,7 +64,7 @@ export async function GET(
       supabase
         .from('session_claims')
         .select(
-          'claim_id, claim_text, supporting_study_ids, contradicting_study_ids, evidence_relationship, source_location, confidence_or_uncertainty, explanation, sort_order'
+          'claim_id, claim_text, supporting_study_ids, contradicting_study_ids, evidence_relationship, source_location, source_sections, evidence_excerpt, confidence_or_uncertainty, explanation, sort_order'
         )
         .eq('session_id', id)
         .order('sort_order', { ascending: true }),
@@ -213,6 +213,8 @@ export async function PATCH(
         contradicting_study_ids: claim.contradicting_study_ids,
         evidence_relationship: claim.evidence_relationship,
         source_location: claim.source_location,
+        source_sections: claim.source_sections ?? [],
+        evidence_excerpt: claim.evidence_excerpt ?? null,
         confidence_or_uncertainty: claim.confidence_or_uncertainty,
         explanation: claim.explanation,
         sort_order: index,

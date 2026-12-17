@@ -30,6 +30,8 @@ function relationshipLabel(
       return 'Respaldo parcial';
     case 'contradictory':
       return 'Contradictorio';
+    case 'indirect_evidence':
+      return 'Evidencia indirecta';
     case 'insufficient_evidence':
       return 'Evidencia insuficiente';
   }
@@ -98,6 +100,27 @@ export function formatSessionAsMarkdown(data: ExportableSessionData): string {
   }
   lines.push(`- **Consulta PubMed:** \`${strategy.pubmedQuery}\``);
   lines.push(`- **Consulta Europe PMC:** \`${strategy.europePmcQuery}\``);
+  if (strategy.openAlexQuery) {
+    lines.push(`- **Consulta OpenAlex:** \`${strategy.openAlexQuery}\``);
+  }
+  if (strategy.repairAudit) {
+    lines.push(
+      `- **Estado de traducción clínica:** ${strategy.repairAudit.translationStatus} (confianza de recuperación: ${strategy.repairAudit.finalConfidence})`
+    );
+    if (strategy.repairAudit.translationFailureReason) {
+      lines.push(
+        `- **Motivo de fallback de traducción:** ${strategy.repairAudit.translationFailureReason}`
+      );
+    }
+    if (strategy.repairAudit.steps.length > 0) {
+      lines.push(`- **Historial de reparación de consultas:**`);
+      for (const step of strategy.repairAudit.steps) {
+        lines.push(
+          `  - Paso ${step.step} (${step.stage}): ${step.reason} → ${step.action}`
+        );
+      }
+    }
+  }
   lines.push('');
 
   if (data.synthesis) {
@@ -134,6 +157,14 @@ export function formatSessionAsMarkdown(data: ExportableSessionData): string {
       lines.push(
         `  - **Relación:** ${relationshipLabel(claim.evidence_relationship)} | **Origen:** ${sourceLocationLabel(claim.source_location)}`
       );
+      if (claim.source_sections && claim.source_sections.length > 0) {
+        lines.push(
+          `  - **Secciones consultadas:** ${claim.source_sections.join(', ')}`
+        );
+      }
+      if (claim.evidence_excerpt) {
+        lines.push(`  - **Fragmento literal:** "${claim.evidence_excerpt}"`);
+      }
       if (supRefs) lines.push(`  - **Respaldo:** ${supRefs}`);
       if (conRefs) lines.push(`  - **Contradicción:** ${conRefs}`);
       lines.push(`  - **Justificación:** ${claim.explanation}`);
@@ -200,6 +231,16 @@ export function formatSessionAsClinicalText(
   );
   if (strategy.meshTerms.length > 0) {
     lines.push(`Términos MeSH: ${strategy.meshTerms.join(', ')}`);
+  }
+  if (strategy.openAlexQuery) {
+    lines.push(`Consulta OpenAlex: ${strategy.openAlexQuery}`);
+  }
+  if (strategy.repairAudit?.steps?.length) {
+    lines.push(
+      `Reparaciones de consulta: ${strategy.repairAudit.steps
+        .map((s) => `Paso ${s.step} (${s.stage}): ${s.action}`)
+        .join(' | ')}`
+    );
   }
   lines.push(`Aviso: ${strategy.disclaimer}`);
   lines.push('');

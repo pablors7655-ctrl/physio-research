@@ -57,6 +57,8 @@ export interface RawSessionClaimRow {
   contradicting_study_ids: string[];
   evidence_relationship: TraceableClaim['evidence_relationship'];
   source_location: TraceableClaim['source_location'];
+  source_sections?: string[] | null;
+  evidence_excerpt?: string | null;
   confidence_or_uncertainty: string;
   explanation: string;
   sort_order: number;
@@ -112,6 +114,12 @@ export function rehydrateSessionDetail(
             contradicting_study_ids: c.contradicting_study_ids,
             evidence_relationship: c.evidence_relationship,
             source_location: c.source_location,
+            ...(c.source_sections && c.source_sections.length > 0
+              ? { source_sections: c.source_sections }
+              : {}),
+            ...(c.evidence_excerpt
+              ? { evidence_excerpt: c.evidence_excerpt }
+              : {}),
             confidence_or_uncertainty: c.confidence_or_uncertainty,
             explanation: c.explanation,
           })),

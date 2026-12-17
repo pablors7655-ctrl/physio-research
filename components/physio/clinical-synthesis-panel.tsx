@@ -50,6 +50,11 @@ function getRelationshipBadge(rel: EvidenceRelationship) {
         label: 'Contradictorio',
         className: 'border-rose-200 bg-rose-50 text-rose-800',
       };
+    case 'indirect_evidence':
+      return {
+        label: 'Evidencia indirecta',
+        className: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+      };
     case 'insufficient_evidence':
       return {
         label: 'Evidencia insuficiente',
@@ -106,6 +111,14 @@ export function ClinicalSynthesisPanel({
             >
               {synthesis.metadata.abstractOnlyCount} solo abstract
             </Badge>
+            {synthesis.metadata.fullTextCount > 0 && (
+              <Badge
+                variant="outline"
+                className="border-emerald-200 bg-emerald-50 text-emerald-800"
+              >
+                {synthesis.metadata.fullTextCount} texto completo
+              </Badge>
+            )}
             {synthesis.metadata.studiesExcludedMetadataOnlyCount > 0 && (
               <Badge
                 variant="outline"
@@ -313,6 +326,27 @@ export function ClinicalSynthesisPanel({
                           {claim.confidence_or_uncertainty}
                         </span>
                       </div>
+
+                      {claim.source_sections &&
+                        claim.source_sections.length > 0 && (
+                          <div>
+                            <span className="font-semibold text-slate-800">
+                              Secciones de texto completo:{' '}
+                            </span>
+                            <span className="text-slate-700">
+                              {claim.source_sections.join(', ')}
+                            </span>
+                          </div>
+                        )}
+
+                      {claim.evidence_excerpt && (
+                        <div className="rounded border-l-2 border-teal-400 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                          <span className="font-semibold text-slate-700">
+                            Fragmento verificado:{' '}
+                          </span>
+                          &ldquo;{claim.evidence_excerpt}&rdquo;
+                        </div>
+                      )}
 
                       {claim.supporting_study_ids.length > 0 && (
                         <div className="flex flex-col gap-1">
