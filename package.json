@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e:auth": "node scripts/verify-authenticated-e2e.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.143",

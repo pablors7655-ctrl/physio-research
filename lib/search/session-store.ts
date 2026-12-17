@@ -242,7 +242,7 @@ export async function saveServerSearchSessionAsync(
 
   if (db) {
     try {
-      await db.client.from('ephemeral_search_sessions').insert({
+      const { error } = await db.client.from('ephemeral_search_sessions').insert({
         search_id: searchId,
         user_id: resolvedOwner,
         payload: record.searchResult,
@@ -250,9 +250,22 @@ export async function saveServerSearchSessionAsync(
         latest_synthesis: record.latestSynthesis,
         expires_at: new Date(record.expiresAt).toISOString(),
       });
-    } catch {
-      // No bloquear si el almacenamiento distribuido no está accesible
+      if (error && process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Persistencia distribuida omitida (${error.message}); usando almacenamiento en memoria.`
+        );
+      }
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Error de red en persistencia distribuida: ${err instanceof Error ? err.message : 'desconocido'}`
+        );
+      }
     }
+  } else if (process.env.NODE_ENV !== 'test' && isSupabaseConfigured()) {
+    console.warn(
+      '[PhysioResearch][SessionStore] Sesión efímera guardada en memory_fallback (anónimo o sin SUPABASE_SERVICE_ROLE_KEY).'
+    );
   }
 
   return searchId;
@@ -361,15 +374,24 @@ export async function attachFullTextToServerSearchAsync(
   const db = await getDbStoreClient();
   if (db && entry) {
     try {
-      await db.client
+      const { error } = await db.client
         .from('ephemeral_search_sessions')
         .update({
           payload: entry.searchResult,
           full_text_by_study_id: entry.fullTextByStudyId,
         })
         .eq('search_id', searchId);
-    } catch {
-      // Silencio seguro si falla persistencia secundaria
+      if (error && process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Error al sincronizar texto completo en Supabase: ${error.message}`
+        );
+      }
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Excepción al sincronizar texto completo: ${err instanceof Error ? err.message : 'desconocido'}`
+        );
+      }
     }
   }
 
@@ -397,18 +419,38 @@ export async function attachSynthesisToServerSearchAsync(
   const db = await getDbStoreClient();
   if (db) {
     try {
-      await db.client
+      const { error } = await db.client
         .from('ephemeral_search_sessions')
         .update({
           latest_synthesis: synthesis,
         })
         .eq('search_id', searchId);
-    } catch {
-      // Silencio seguro
+      if (error && process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Error al sincronizar síntesis en Supabase: ${error.message}`
+        );
+      }
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn(
+          `[PhysioResearch][SessionStore] Excepción al sincronizar síntesis: ${err instanceof Error ? err.message : 'desconocido'}`
+        );
+      }
     }
   }
 
   return true;
+}
+
+export function getSessionStoreDiagnostics() {
+  pruneExpired();
+  return {
+    inMemoryCount: store.size,
+    distributedAdminAvailable: Boolean(createSupabaseAdminClient()),
+    mode: createSupabaseAdminClient()
+      ? ('supabase_service_role_and_memory' as const)
+      : ('supabase_authenticated_rls_plus_memory_fallback' as const),
+  };
 }
 
 export function clearServerSearchStoreForTest() {

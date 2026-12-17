@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluateStudyMetadata } from '@/lib/evaluation';
@@ -6,6 +8,7 @@ import {
   attachSynthesisToServerSearchAsync,
   clearServerSearchStoreForTest,
   getServerSearchSessionAsync,
+  getSessionStoreDiagnostics,
   inspectServerSearchSessionAccessAsync,
   saveServerSearchSession,
 } from '@/lib/search/session-store';
@@ -14,6 +17,7 @@ import {
   getRateLimitBackendStatus,
   resetRateLimitsForTest,
 } from '@/lib/security/rate-limit';
+import { getInfrastructurePersistenceStatus } from '@/lib/supabase/config';
 import type { NormalizedStudy, SearchResponsePayload } from '@/lib/types';
 
 function makeStudy(id = 'pmid:101010'): NormalizedStudy {
@@ -342,5 +346,46 @@ describe('Fase 6 Módulo E — Aislamiento searchId, UUID, errores PATCH y concu
 
     vi.doUnmock('@/lib/supabase/server');
     if (prevKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+  });
+
+  it('distingue almacenamiento persistente vs memory_fallback, aplica modo estricto y no expone SUPABASE_SERVICE_ROLE_KEY en cliente', async () => {
+    const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevStrict = process.env.REQUIRE_PERSISTENT_RATE_LIMIT;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.REQUIRE_PERSISTENT_RATE_LIMIT;
+
+    const statusWithoutKey = getInfrastructurePersistenceStatus();
+    expect(statusWithoutKey.rateLimitBackend).toBe('memory_fallback');
+    expect(statusWithoutKey.missingForProduction).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(JSON.stringify(statusWithoutKey)).not.toContain('eyJ');
+
+    const fallbackRes = await checkRateLimitAsync('diag-key', 5, 60_000);
+    expect(fallbackRes.backend).toBe('memory_fallback');
+    expect(fallbackRes.fallbackReason).toBe('missing_service_role_key');
+
+    // Modo estricto cuando se exige persistencia real: NO permite fallback silencioso
+    process.env.REQUIRE_PERSISTENT_RATE_LIMIT = 'true';
+    const strictRes = await checkRateLimitAsync('diag-key-strict', 5, 60_000);
+    expect(strictRes.allowed).toBe(false);
+    expect(strictRes.fallbackReason).toBe('strict_persistence_blocked');
+
+    delete process.env.REQUIRE_PERSISTENT_RATE_LIMIT;
+    const storeDiag = getSessionStoreDiagnostics();
+    expect(storeDiag.distributedAdminAvailable).toBe(false);
+    expect(storeDiag.mode).toBe('supabase_authenticated_rls_plus_memory_fallback');
+
+    // Verificar que ningún componente 'use client' referencia SUPABASE_SERVICE_ROLE_KEY ni NEXT_PUBLIC_SERVICE
+    const componentsDir = path.resolve(process.cwd(), 'components');
+    const tsxFiles = fs.readdirSync(componentsDir, { recursive: true })
+      .map((f) => String(f))
+      .filter((f) => f.endsWith('.tsx') || f.endsWith('.ts'));
+    for (const rel of tsxFiles) {
+      const content = fs.readFileSync(path.join(componentsDir, rel), 'utf8');
+      expect(content).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
+      expect(content).not.toContain('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE');
+    }
+
+    if (prevKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+    if (prevStrict !== undefined) process.env.REQUIRE_PERSISTENT_RATE_LIMIT = prevStrict;
   });
 });
