@@ -1,0 +1,227 @@
+import {
+  buildSessionTitle,
+  mapSessionSummary,
+  SaveSessionPayloadSchema,
+  type RawSessionRow,
+} from '@/lib/persistence/sessions';
+import { isSupabaseConfigured } from '@/lib/supabase/config';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
+import type { StudyCitationRef } from '@/lib/synthesis/schema';
+
+export async function GET() {
+  if (!isSupabaseConfigured()) {
+    return Response.json(
+      {
+        error:
+          'Supabase no está configurado. Define NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY.',
+        code: 'SUPABASE_NOT_CONFIGURED',
+      },
+      { status: 503 }
+    );
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return Response.json(
+      { error: 'Debes iniciar sesión para acceder al historial.' },
+      { status: 401 }
+    );
+  }
+
+  const { data: sessions, error } = await supabase
+    .from('research_sessions')
+    .select(
+      'id, title, original_question, search_strategy, sources_consulted, clinical_synthesis, synthesis_metadata, created_at, updated_at, session_studies(count), session_claims(count)'
+    )
+    .order('updated_at', { ascending: false })
+    .limit(50);
+
+  if (error) {
+    return Response.json(
+      { error: `Error al cargar historial: ${error.message}` },
+      { status: 500 }
+    );
+  }
+
+  const summaries = (sessions ?? []).map((row) => {
+    const typed = row as unknown as RawSessionRow & {
+      session_studies?: Array<{ count: number }>;
+      session_claims?: Array<{ count: number }>;
+    };
+    return mapSessionSummary({
+      ...typed,
+      studiesCount: typed.session_studies?.[0]?.count ?? 0,
+      claimsCount: typed.session_claims?.[0]?.count ?? 0,
+    });
+  });
+
+  return Response.json({ sessions: summaries });
+}
+
+export async function POST(request: Request) {
+  if (!isSupabaseConfigured()) {
+    return Response.json(
+      {
+        error:
+          'Supabase no está configurado. Define NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY.',
+        code: 'SUPABASE_NOT_CONFIGURED',
+      },
+      { status: 503 }
+    );
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return Response.json(
+      { error: 'Debes iniciar sesión para guardar consultas clínicas.' },
+      { status: 401 }
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json(
+      { error: 'Cuerpo JSON inválido al guardar la sesión.' },
+      { status: 400 }
+    );
+  }
+
+  const parsed = SaveSessionPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return Response.json(
+      {
+        error:
+          parsed.error.issues[0]?.message ??
+          'Datos de sesión inválidos para guardar.',
+      },
+      { status: 400 }
+    );
+  }
+
+  const { searchResult, synthesis, fullTextByStudyId, title } = parsed.data;
+  const sessionTitle = buildSessionTitle(
+    searchResult.strategy.originalQuestion,
+    title
+  );
+
+  const { data: insertedSession, error: insertSessionError } = await supabase
+    .from('research_sessions')
+    .insert({
+      user_id: user.id,
+      title: sessionTitle,
+      original_question: searchResult.strategy.originalQuestion,
+      search_strategy: searchResult.strategy,
+      sources_consulted: searchResult.audit,
+      clinical_synthesis: synthesis ? synthesis.clinical_synthesis : null,
+      synthesis_metadata: synthesis
+        ? {
+            study_citations: synthesis.study_citations,
+            metadata: synthesis.metadata,
+          }
+        : null,
+    })
+    .select('id, title, created_at, updated_at')
+    .single();
+
+  if (insertSessionError || !insertedSession) {
+    return Response.json(
+      {
+        error: `No se pudo guardar la sesión: ${insertSessionError?.message ?? 'error desconocido'}`,
+      },
+      { status: 500 }
+    );
+  }
+
+  const citationMap = new Map<string, number>();
+  if (synthesis) {
+    for (const ref of synthesis.study_citations as StudyCitationRef[]) {
+      citationMap.set(ref.studyId, ref.citationNumber);
+    }
+  }
+
+  if (searchResult.studies.length > 0) {
+    const studyRows = searchResult.studies.map((study, index) => ({
+      session_id: insertedSession.id,
+      user_id: user.id,
+      study_key: study.id,
+      citation_number: citationMap.get(study.id) ?? null,
+      study_data: study,
+      full_text_sections: fullTextByStudyId[study.id] ?? null,
+      sort_order: index,
+    }));
+
+    const { error: studiesError } = await supabase
+      .from('session_studies')
+      .insert(studyRows);
+
+    if (studiesError) {
+      await supabase
+        .from('research_sessions')
+        .delete()
+        .eq('id', insertedSession.id);
+      return Response.json(
+        { error: `Error al guardar los estudios: ${studiesError.message}` },
+        { status: 500 }
+      );
+    }
+  }
+
+  if (synthesis && synthesis.claims.length > 0) {
+    const claimRows = synthesis.claims.map((claim, index) => ({
+      session_id: insertedSession.id,
+      user_id: user.id,
+      claim_id: claim.claim_id,
+      claim_text: claim.claim_text,
+      supporting_study_ids: claim.supporting_study_ids,
+      contradicting_study_ids: claim.contradicting_study_ids,
+      evidence_relationship: claim.evidence_relationship,
+      source_location: claim.source_location,
+      confidence_or_uncertainty: claim.confidence_or_uncertainty,
+      explanation: claim.explanation,
+      sort_order: index,
+    }));
+
+    const { error: claimsError } = await supabase
+      .from('session_claims')
+      .insert(claimRows);
+
+    if (claimsError) {
+      await supabase
+        .from('research_sessions')
+        .delete()
+        .eq('id', insertedSession.id);
+      return Response.json(
+        { error: `Error al guardar las afirmaciones: ${claimsError.message}` },
+        { status: 500 }
+      );
+    }
+  }
+
+  return Response.json(
+    {
+      session: {
+        id: insertedSession.id,
+        title: insertedSession.title,
+        originalQuestion: searchResult.strategy.originalQuestion,
+        studiesCount: searchResult.studies.length,
+        claimsCount: synthesis?.claims.length ?? 0,
+        hasSynthesis: synthesis !== null,
+        createdAt: insertedSession.created_at,
+        updatedAt: insertedSession.updated_at,
+      },
+    },
+    { status: 201 }
+  );
+}

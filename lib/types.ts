@@ -1,0 +1,216 @@
+export type ScientificSource = 'pubmed' | 'europe_pmc';
+
+export type StudyTypeFilter =
+  | 'systematic_review'
+  | 'clinical_trial'
+  | 'guideline';
+
+export interface SearchFilters {
+  studyTypes: StudyTypeFilter[];
+  yearFrom?: number;
+  yearTo?: number;
+  openAccessOnly: boolean;
+}
+
+export type ClinicalConceptRole =
+  | 'population'
+  | 'intervention'
+  | 'comparator'
+  | 'outcome'
+  | 'general';
+
+export interface ClinicalConcept {
+  originalTerm: string;
+  englishTerm: string;
+  meshTerm?: string;
+  synonyms: string[];
+  role: ClinicalConceptRole;
+}
+
+export interface ClinicalSearchStrategy {
+  originalQuestion: string;
+  correctedOriginal?: string;
+  englishQuery?: string;
+  queryBuilderMode?: 'gemini_clinical_translator' | 'lexicon_fallback';
+  relaxedFallbackApplied?: boolean;
+  pubmedRelaxedQuery?: string;
+  europePmcRelaxedQuery?: string;
+  detectedLanguage: 'es' | 'en' | 'mixed';
+  concepts: ClinicalConcept[];
+  meshTerms: string[];
+  englishKeywords: string[];
+  pubmedQuery: string;
+  europePmcQuery: string;
+  appliedFilters: SearchFilters;
+  disclaimer: string;
+}
+
+export interface SourceAuditEntry {
+  source: ScientificSource;
+  sourceLabel: string;
+  status: 'success' | 'error';
+  queryExecuted: string;
+  translatedQuery?: string;
+  usedRelaxedFallback?: boolean;
+  strictQueryZeroHits?: string;
+  totalFound: number;
+  fetchedCount: number;
+  durationMs: number;
+  errorMessage?: string;
+}
+
+export interface DeduplicationAudit {
+  rawTotal: number;
+  deduplicatedTotal: number;
+  duplicatesRemoved: number;
+  matchedByDoi: number;
+  matchedByPmid: number;
+}
+
+export interface SearchAudit {
+  executedAt: string;
+  sources: SourceAuditEntry[];
+  deduplication: DeduplicationAudit;
+}
+
+export type ConsultationScope =
+  | 'metadata_only'
+  | 'abstract_only'
+  | 'full_text_open';
+
+export type AvailabilityStatus =
+  | 'metadata_only'
+  | 'abstract_available'
+  | 'open_access_full_text';
+
+export type AvailabilityLabel =
+  | 'Solo metadatos'
+  | 'Abstract disponible'
+  | 'Texto completo Open Access';
+
+export type StudyDesignCategory =
+  | 'systematic_review'
+  | 'randomized_controlled_trial'
+  | 'clinical_trial'
+  | 'clinical_guideline'
+  | 'observational'
+  | 'case_report'
+  | 'protocol'
+  | 'preprint'
+  | 'unknown';
+
+export interface CriticalAppraisalDomainSlot {
+  id: string;
+  name: string;
+  judgment: 'not_assessed';
+  rationale: string | null;
+}
+
+export interface CriticalAppraisalFrameworkSlot {
+  framework: 'RoB 2' | 'ROBINS-I' | 'AMSTAR 2' | 'GRADE';
+  targetDesignDescription: string;
+  status: 'not_assessed' | 'requires_full_text';
+  applicableToDesign: boolean;
+  overallRating: null;
+  domains: CriticalAppraisalDomainSlot[];
+  note: string;
+}
+
+export interface StudyEvaluation {
+  studyDesign: StudyDesignCategory;
+  studyDesignLabel: string;
+  classificationBasis:
+    | 'official_publication_type'
+    | 'title_abstract_cue'
+    | 'insufficient_data';
+  matchedPublicationTypes: string[];
+  criticalAppraisal: {
+    rob2: CriticalAppraisalFrameworkSlot;
+    robinsI: CriticalAppraisalFrameworkSlot;
+    amstar2: CriticalAppraisalFrameworkSlot;
+    grade: CriticalAppraisalFrameworkSlot;
+  };
+}
+
+export interface AbstractSection {
+  label?: string;
+  text: string;
+}
+
+export interface FullTextSection {
+  heading: string;
+  text: string;
+}
+
+export interface ClinicalSheetField {
+  value: string;
+  specified: boolean;
+  extractedFrom: 'metadata' | 'abstract' | 'full_text' | 'none';
+}
+
+export interface ClinicalStudySheet {
+  studyId: string;
+  analyzedScope: 'Metadatos' | 'Abstract' | 'Texto completo';
+  sampleCharacteristics: ClinicalSheetField;
+  intervention: ClinicalSheetField;
+  comparator: ClinicalSheetField;
+  mainResults: ClinicalSheetField;
+  reportedLimitations: ClinicalSheetField;
+}
+
+export interface RawRetrievedRecord {
+  source: ScientificSource;
+  title: string;
+  authors: string[];
+  journal: string | null;
+  year: number | null;
+  pmid: string | null;
+  pmcid: string | null;
+  doi: string | null;
+  sourceUrl: string;
+  publicationTypes: string[];
+  meshTerms: string[];
+  abstract: string | null;
+  abstractSections: AbstractSection[];
+  isOpenAccess: boolean;
+  pmcOpenAccess: boolean;
+  openAccessUrl: string | null;
+  license: string | null;
+}
+
+export interface NormalizedStudy {
+  id: string;
+  title: string;
+  authors: string[];
+  journal: string | null;
+  year: number | null;
+  pmid: string | null;
+  pmcid: string | null;
+  doi: string | null;
+  sourceUrl: string;
+  pubmedUrl: string | null;
+  europePmcUrl: string | null;
+  doiUrl: string | null;
+  sources: ScientificSource[];
+  publicationTypes: string[];
+  meshTerms: string[];
+  abstract: string | null;
+  abstractSections: AbstractSection[];
+  hasAbstract: boolean;
+  openAccess: {
+    isOpenAccess: boolean;
+    pmcOpenAccess: boolean;
+    fullTextUrl: string | null;
+    license: string | null;
+  };
+  availabilityStatus: AvailabilityStatus;
+  availabilityLabel: AvailabilityLabel;
+  consultationScope: ConsultationScope;
+  evaluation: StudyEvaluation;
+}
+
+export interface SearchResponsePayload {
+  strategy: ClinicalSearchStrategy;
+  audit: SearchAudit;
+  studies: NormalizedStudy[];
+}

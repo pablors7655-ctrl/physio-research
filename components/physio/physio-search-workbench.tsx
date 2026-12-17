@@ -1,0 +1,957 @@
+'use client';
+
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet';
+import { AuthSheet } from '@/components/physio/auth-sheet';
+import { ClinicalSynthesisPanel } from '@/components/physio/clinical-synthesis-panel';
+import { ExportSessionBar } from '@/components/physio/export-session-bar';
+import { HistorySidebar } from '@/components/physio/history-sidebar';
+import { SearchFiltersBar } from '@/components/physio/search-filters-bar';
+import { SearchStrategyPanel } from '@/components/physio/search-strategy-panel';
+import { StudyCard } from '@/components/physio/study-card';
+import { StudyDetailDrawer } from '@/components/physio/study-detail-drawer';
+import type {
+  SavedSessionDetail,
+  SavedSessionSummary,
+} from '@/lib/persistence/types';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import type {
+  SynthesisResponsePayload,
+  TraceableClaim,
+} from '@/lib/synthesis/schema';
+import type {
+  FullTextSection,
+  NormalizedStudy,
+  SearchFilters,
+  SearchResponsePayload,
+} from '@/lib/types';
+import {
+  Activity,
+  AlertTriangle,
+  BookmarkCheck,
+  BookmarkPlus,
+  History,
+  Loader2,
+  LogIn,
+  LogOut,
+  Microscope,
+  Search,
+  Sparkles,
+  UserCheck,
+} from 'lucide-react';
+
+interface PhysioSearchWorkbenchProps {
+  supabaseConfigured: boolean;
+}
+
+const EXAMPLE_QUERIES = [
+  'Ejercicio excéntrico frente a ondas de choque en tendinopatía rotuliana',
+  'Terapia manual y ejercicio terapéutico en dolor lumbar crónico',
+  'Punción seca en dolor miofascial cervical',
+  'Entrenamiento neuromuscular en reconstrucción del ligamento cruzado anterior',
+];
+
+const INITIAL_FILTERS: SearchFilters = {
+  studyTypes: [],
+  yearFrom: undefined,
+  yearTo: undefined,
+  openAccessOnly: false,
+};
+
+export function PhysioSearchWorkbench({
+  supabaseConfigured,
+}: PhysioSearchWorkbenchProps) {
+  const [question, setQuestion] = useState('');
+  const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<SearchResponsePayload | null>(null);
+
+  // Fase 2: síntesis clínica y trazabilidad
+  const [synthesisLoading, setSynthesisLoading] = useState(false);
+  const [synthesisError, setSynthesisError] = useState<string | null>(null);
+  const [synthesis, setSynthesis] = useState<SynthesisResponsePayload | null>(
+    null
+  );
+  const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
+  const [focusedStudyId, setFocusedStudyId] = useState<string | null>(null);
+
+  // Fase 3: ficha clínica detallada y texto completo bajo demanda
+  const [detailStudyId, setDetailStudyId] = useState<string | null>(null);
+  const [fullTextByStudyId, setFullTextByStudyId] = useState<
+    Record<string, FullTextSection[]>
+  >({});
+
+  // Fase 4: Supabase Auth e historial persistente
+  const [authOpen, setAuthOpen] = useState(false);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [historySessions, setHistorySessions] = useState<SavedSessionSummary[]>(
+    []
+  );
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const [savingSession, setSavingSession] = useState(false);
+  const [persistenceMessage, setPersistenceMessage] = useState<string | null>(
+    null
+  );
+  const [historySheetOpen, setHistorySheetOpen] = useState(false);
+
+  const loadHistory = useCallback(async () => {
+    if (!supabaseConfigured) return;
+    setHistoryLoading(true);
+    try {
+      const res = await fetch('/api/sessions', { cache: 'no-store' });
+      if (!res.ok) {
+        if (res.status === 401) {
+          setHistorySessions([]);
+        }
+        return;
+      }
+      const data = (await res.json()) as { sessions?: SavedSessionSummary[] };
+      setHistorySessions(data.sessions ?? []);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [supabaseConfigured]);
+
+  useEffect(() => {
+    if (!supabaseConfigured) return;
+
+    const supabase = createSupabaseBrowserClient();
+    let mounted = true;
+
+    void supabase.auth.getUser().then(({ data }) => {
+      if (!mounted) return;
+      const email = data.user?.email ?? null;
+      setUserEmail(email);
+      if (email) {
+        void loadHistory();
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      const email = session?.user?.email ?? null;
+      setUserEmail(email);
+      if (email) {
+        void loadHistory();
+      } else {
+        setHistorySessions([]);
+        setActiveSessionId(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [supabaseConfigured, loadHistory]);
+
+  const handleSignOut = async () => {
+    if (!supabaseConfigured) return;
+    const supabase = createSupabaseBrowserClient();
+    await supabase.auth.signOut();
+    setUserEmail(null);
+    setHistorySessions([]);
+    setActiveSessionId(null);
+    setPersistenceMessage(null);
+  };
+
+  const runSearch = async (
+    targetQuestion: string,
+    targetFilters: SearchFilters
+  ) => {
+    const trimmed = targetQuestion.trim();
+    if (trimmed.length < 3) {
+      setError('Escribe una pregunta clínica de al menos 3 caracteres.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setSynthesis(null);
+    setSynthesisError(null);
+    setSelectedClaimId(null);
+    setFocusedStudyId(null);
+    setDetailStudyId(null);
+    setFullTextByStudyId({});
+    setActiveSessionId(null);
+    setPersistenceMessage(null);
+
+    try {
+      const response = await fetch('/api/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: trimmed,
+          filters: targetFilters,
+        }),
+      });
+
+      const data = (await response.json()) as
+        | SearchResponsePayload
+        | { error?: string };
+
+      if (!response.ok) {
+        const message =
+          'error' in data && data.error
+            ? data.error
+            : 'Error al consultar las bases científicas.';
+        setError(message);
+        return;
+      }
+
+      setResult(data as SearchResponsePayload);
+    } catch {
+      setError(
+        'No se pudo completar la petición de búsqueda. Comprueba tu conexión e inténtalo de nuevo.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runSynthesis = async () => {
+    if (!result || result.studies.length === 0) return;
+
+    setSynthesisLoading(true);
+    setSynthesisError(null);
+    setSelectedClaimId(null);
+    setFocusedStudyId(null);
+    setPersistenceMessage(null);
+
+    try {
+      const response = await fetch('/api/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: result.strategy.originalQuestion,
+          studies: result.studies,
+        }),
+      });
+
+      const data = (await response.json()) as
+        | SynthesisResponsePayload
+        | { error?: string; code?: string };
+
+      if (!response.ok) {
+        const message =
+          'error' in data && data.error
+            ? data.error
+            : 'Error al generar la síntesis clínica.';
+        setSynthesisError(message);
+        return;
+      }
+
+      setSynthesis(data as SynthesisResponsePayload);
+    } catch {
+      setSynthesisError(
+        'No se pudo conectar con el servicio de síntesis. Inténtalo de nuevo.'
+      );
+    } finally {
+      setSynthesisLoading(false);
+    }
+  };
+
+  const handleSaveSession = async () => {
+    if (!result) return;
+    if (!supabaseConfigured || !userEmail) {
+      setAuthOpen(true);
+      return;
+    }
+
+    setSavingSession(true);
+    setPersistenceMessage(null);
+
+    try {
+      const endpoint = activeSessionId
+        ? `/api/sessions/${activeSessionId}`
+        : '/api/sessions';
+      const method = activeSessionId ? 'PATCH' : 'POST';
+
+      const res = await fetch(endpoint, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          searchResult: result,
+          synthesis,
+          fullTextByStudyId,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        session?: SavedSessionSummary;
+        error?: string;
+      };
+
+      if (!res.ok || !data.session) {
+        setPersistenceMessage(
+          data.error ?? 'No se pudo guardar la consulta en Supabase.'
+        );
+        return;
+      }
+
+      setActiveSessionId(data.session.id);
+      setPersistenceMessage(
+        activeSessionId
+          ? 'Sesión actualizada en tu historial.'
+          : 'Consulta guardada en tu historial clínico.'
+      );
+      await loadHistory();
+    } catch {
+      setPersistenceMessage(
+        'Error de red al guardar la sesión en Supabase.'
+      );
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
+  const handleSelectSavedSession = async (sessionId: string) => {
+    setLoadingSessionId(sessionId);
+    setError(null);
+    setSynthesisError(null);
+    setPersistenceMessage(null);
+
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}`, {
+        cache: 'no-store',
+      });
+      const data = (await res.json()) as {
+        session?: SavedSessionDetail;
+        error?: string;
+      };
+
+      if (!res.ok || !data.session) {
+        setError(data.error ?? 'No se pudo abrir la sesión guardada.');
+        return;
+      }
+
+      const detail = data.session;
+      setQuestion(detail.searchResult.strategy.originalQuestion);
+      setFilters(detail.searchResult.strategy.appliedFilters);
+      setResult(detail.searchResult);
+      setSynthesis(detail.synthesis);
+      setFullTextByStudyId(detail.fullTextByStudyId);
+      setActiveSessionId(detail.id);
+      setSelectedClaimId(null);
+      setFocusedStudyId(null);
+      setDetailStudyId(null);
+      setHistorySheetOpen(false);
+    } catch {
+      setError('Error al recuperar la sesión del historial.');
+    } finally {
+      setLoadingSessionId(null);
+    }
+  };
+
+  const handleDeleteSavedSession = async (sessionId: string) => {
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+
+      setHistorySessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+        setPersistenceMessage(null);
+      }
+    } catch {
+      // Silencio seguro si falla la red
+    }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void runSearch(question, filters);
+  };
+
+  const handleExampleClick = (example: string) => {
+    setQuestion(example);
+    void runSearch(example, filters);
+  };
+
+  const handleFiltersChange = (nextFilters: SearchFilters) => {
+    setFilters(nextFilters);
+    if (question.trim().length >= 3 && result !== null) {
+      void runSearch(question, nextFilters);
+    }
+  };
+
+  const handleSelectClaim = (claim: TraceableClaim | null) => {
+    setSelectedClaimId(claim ? claim.claim_id : null);
+    setFocusedStudyId(null);
+  };
+
+  const handleJumpToStudy = (studyId: string, claim: TraceableClaim) => {
+    setSelectedClaimId(claim.claim_id);
+    setFocusedStudyId(studyId);
+    const el = document.getElementById(`study-${studyId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const handleOpenDetail = (study: NormalizedStudy) => {
+    setDetailStudyId(study.id);
+  };
+
+  const handleFullTextLoaded = (
+    studyId: string,
+    sections: FullTextSection[]
+  ) => {
+    setFullTextByStudyId((prev) => ({
+      ...prev,
+      [studyId]: sections,
+    }));
+    setResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        studies: prev.studies.map((s) =>
+          s.id === studyId ? { ...s, consultationScope: 'full_text_open' } : s
+        ),
+      };
+    });
+  };
+
+  const oaCount =
+    result?.studies.filter(
+      (s) => s.availabilityStatus === 'open_access_full_text'
+    ).length ?? 0;
+  const abstractCount =
+    result?.studies.filter(
+      (s) => s.availabilityStatus === 'abstract_available'
+    ).length ?? 0;
+  const metadataCount =
+    result?.studies.filter((s) => s.availabilityStatus === 'metadata_only')
+      .length ?? 0;
+  const synthesizableCount =
+    result?.studies.filter((s) => s.hasAbstract).length ?? 0;
+
+  const citationNumberByStudyId = new Map(
+    (synthesis?.study_citations ?? []).map((c) => [c.studyId, c.citationNumber])
+  );
+
+  const selectedClaim =
+    synthesis?.claims.find((c) => c.claim_id === selectedClaimId) ?? null;
+
+  const detailStudy =
+    result?.studies.find((s) => s.id === detailStudyId) ?? null;
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      {/* Cabecera */}
+      <header className="border-b border-slate-200/80 bg-white">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex size-10 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs">
+              <Activity className="size-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-semibold tracking-tight text-slate-900">
+                  PhysioResearch
+                </h1>
+                <Badge
+                  variant="outline"
+                  className="border-teal-200 bg-teal-50 text-teal-800 text-[11px]"
+                >
+                  Fase 4 · Historial y Persistencia
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500">
+                Investigación clínica basada en evidencia en fisioterapia
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Historial móvil / tablet */}
+            <div className="xl:hidden">
+              <Sheet open={historySheetOpen} onOpenChange={setHistorySheetOpen}>
+                <SheetTrigger
+                  render={
+                    <Button variant="outline" size="sm" className="text-xs" />
+                  }
+                >
+                  <History className="size-3.5 text-teal-700" />
+                  Historial
+                </SheetTrigger>
+                <SheetContent
+                  side="left"
+                  className="w-full overflow-y-auto sm:max-w-sm"
+                >
+                  <SheetHeader className="pb-2">
+                    <SheetTitle>Historial clínico</SheetTitle>
+                  </SheetHeader>
+                  <div className="px-4 pb-6">
+                    <HistorySidebar
+                      supabaseConfigured={supabaseConfigured}
+                      userEmail={userEmail}
+                      sessions={historySessions}
+                      loading={historyLoading}
+                      activeSessionId={activeSessionId}
+                      loadingSessionId={loadingSessionId}
+                      onSelectSession={(id) => void handleSelectSavedSession(id)}
+                      onDeleteSession={(id) => void handleDeleteSavedSession(id)}
+                      onOpenAuth={() => {
+                        setHistorySheetOpen(false);
+                        setAuthOpen(true);
+                      }}
+                    />
+                  </div>
+                </SheetContent>
+              </Sheet>
+            </div>
+
+            {userEmail ? (
+              <div className="flex items-center gap-2">
+                <Badge
+                  variant="outline"
+                  className="border-emerald-200 bg-emerald-50 text-emerald-900 text-xs"
+                >
+                  <UserCheck className="size-3.5" />
+                  {userEmail}
+                </Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleSignOut()}
+                  className="text-xs text-slate-600 hover:text-slate-900"
+                >
+                  <LogOut className="size-3.5" />
+                  Salir
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAuthOpen(true)}
+                className="text-xs"
+              >
+                <LogIn className="size-3.5 text-teal-700" />
+                Iniciar sesión
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Contenido principal */}
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
+        {/* Bloque de búsqueda y filtros */}
+        <section aria-label="Búsqueda clínica" className="flex flex-col gap-3">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-2 sm:flex-row">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                type="text"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Formula tu pregunta clínica (ej. ¿Es efectivo el ejercicio excéntrico en tendinopatía rotuliana?)"
+                aria-label="Pregunta clínica en lenguaje natural"
+                className="h-11 rounded-xl border-slate-300 bg-white pl-10 pr-4 text-sm shadow-xs focus-visible:border-teal-700 focus-visible:ring-teal-700/20"
+              />
+            </div>
+
+            <Button
+              type="submit"
+              disabled={loading}
+              className="h-11 rounded-xl bg-teal-700 px-6 text-sm font-medium text-white hover:bg-teal-800"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Buscando...
+                </>
+              ) : (
+                <>
+                  <Search className="size-4" />
+                  Buscar evidencia
+                </>
+              )}
+            </Button>
+          </form>
+
+          {/* Consultas de ejemplo */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+              <Sparkles className="size-3 text-teal-700" />
+              Ejemplos:
+            </span>
+            {EXAMPLE_QUERIES.map((example) => (
+              <button
+                key={example}
+                type="button"
+                disabled={loading}
+                onClick={() => handleExampleClick(example)}
+                className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-900 disabled:opacity-50"
+              >
+                {example}
+              </button>
+            ))}
+          </div>
+
+          <SearchFiltersBar
+            filters={filters}
+            onChange={handleFiltersChange}
+            disabled={loading}
+          />
+        </section>
+
+        {/* Mensaje de error de búsqueda */}
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-600" />
+            <p>{error}</p>
+          </div>
+        )}
+
+        {/* Layout 3 columnas en xl: Historial | Resultados+Síntesis | Estrategia */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Sidebar izquierda de historial en escritorio xl */}
+          <aside
+            aria-label="Historial de consultas clínicas"
+            className="hidden xl:col-span-3 xl:block"
+          >
+            <div className="sticky top-6">
+              <HistorySidebar
+                supabaseConfigured={supabaseConfigured}
+                userEmail={userEmail}
+                sessions={historySessions}
+                loading={historyLoading}
+                activeSessionId={activeSessionId}
+                loadingSessionId={loadingSessionId}
+                onSelectSession={(id) => void handleSelectSavedSession(id)}
+                onDeleteSession={(id) => void handleDeleteSavedSession(id)}
+                onOpenAuth={() => setAuthOpen(true)}
+              />
+            </div>
+          </aside>
+
+          {/* Columna central de síntesis y resultados */}
+          <section
+            aria-label="Síntesis clínica y resultados científicos"
+            className="flex flex-col gap-4 lg:col-span-8 xl:col-span-6"
+          >
+            {/* Barra resumen + guardar + exportar + síntesis */}
+            {result && !loading && (
+              <div className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-900">
+                      {result.studies.length} estudios únicos
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <Badge
+                      variant="outline"
+                      className="border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px]"
+                    >
+                      {oaCount} Texto completo OA
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className="border-sky-200 bg-sky-50 text-sky-800 text-[11px]"
+                    >
+                      {abstractCount} Abstract disponible
+                    </Badge>
+                    {metadataCount > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="border-amber-200 bg-amber-50 text-amber-800 text-[11px]"
+                      >
+                        {metadataCount} Solo metadatos
+                      </Badge>
+                    )}
+                  </div>
+
+                  {/* Desplegable móvil para ver la estrategia */}
+                  <div className="lg:hidden">
+                    <Sheet>
+                      <SheetTrigger
+                        render={
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-xs"
+                          />
+                        }
+                      >
+                        <Microscope className="size-3.5 text-teal-700" />
+                        Ver estrategia
+                      </SheetTrigger>
+                      <SheetContent
+                        side="right"
+                        className="w-full overflow-y-auto sm:max-w-md"
+                      >
+                        <SheetHeader className="pb-2">
+                          <SheetTitle>Estrategia de búsqueda</SheetTitle>
+                        </SheetHeader>
+                        <div className="px-4 pb-6">
+                          <SearchStrategyPanel
+                            strategy={result.strategy}
+                            audit={result.audit}
+                          />
+                        </div>
+                      </SheetContent>
+                    </Sheet>
+                  </div>
+                </div>
+
+                {/* Acciones de Síntesis + Guardado + Exportación */}
+                {result.studies.length > 0 && (
+                  <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-slate-600">
+                        {synthesizableCount > 0 ? (
+                          <>
+                            Sintetizables:{' '}
+                            <strong className="text-slate-900">
+                              {Math.min(synthesizableCount, 15)} estudios
+                            </strong>{' '}
+                            con abstract
+                            {metadataCount > 0
+                              ? ` (${metadataCount} solo metadatos excluidos)`
+                              : ''}
+                          </>
+                        ) : (
+                          'Sin abstracts disponibles para sintetizar.'
+                        )}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={savingSession}
+                          onClick={() => void handleSaveSession()}
+                          className="text-xs"
+                        >
+                          {savingSession ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : activeSessionId ? (
+                            <BookmarkCheck className="size-3.5 text-emerald-700" />
+                          ) : (
+                            <BookmarkPlus className="size-3.5 text-teal-700" />
+                          )}
+                          {activeSessionId
+                            ? 'Actualizar guardada'
+                            : 'Guardar consulta'}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={synthesisLoading || synthesizableCount === 0}
+                          onClick={() => void runSynthesis()}
+                          className="bg-slate-900 text-white hover:bg-slate-800"
+                        >
+                          {synthesisLoading ? (
+                            <>
+                              <Loader2 className="size-3.5 animate-spin" />
+                              Sintetizando...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="size-3.5" />
+                              {synthesis
+                                ? 'Regenerar síntesis'
+                                : 'Generar síntesis clínica'}
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                      <ExportSessionBar
+                        searchResult={result}
+                        synthesis={synthesis}
+                      />
+                      {persistenceMessage && (
+                        <span className="text-[11px] font-medium text-teal-800">
+                          {persistenceMessage}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Error al generar síntesis */}
+            {synthesisError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="font-semibold">
+                    No se pudo generar la síntesis clínica
+                  </p>
+                  <p className="mt-0.5">{synthesisError}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Skeleton mientras genera Gemini */}
+            {synthesisLoading && (
+              <div className="h-56 animate-pulse rounded-xl border border-teal-200 bg-white p-5">
+                <div className="mb-4 h-5 w-1/3 rounded bg-teal-100" />
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="h-20 rounded-lg bg-slate-100" />
+                  <div className="h-20 rounded-lg bg-slate-100" />
+                </div>
+              </div>
+            )}
+
+            {/* Bloque de Síntesis ARRIBA de los artículos */}
+            {synthesis && !synthesisLoading && (
+              <ClinicalSynthesisPanel
+                synthesis={synthesis}
+                selectedClaimId={selectedClaimId}
+                onSelectClaim={handleSelectClaim}
+                onJumpToStudy={handleJumpToStudy}
+              />
+            )}
+
+            {/* Estado cargando búsqueda */}
+            {loading && (
+              <div className="flex flex-col gap-3">
+                {[1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className="h-44 animate-pulse rounded-xl border border-slate-200 bg-white p-5"
+                  >
+                    <div className="mb-3 h-4 w-1/3 rounded bg-slate-200" />
+                    <div className="mb-2 h-5 w-4/5 rounded bg-slate-200" />
+                    <div className="mb-4 h-3 w-1/2 rounded bg-slate-100" />
+                    <div className="h-10 w-full rounded bg-slate-100" />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Estado inicial */}
+            {!loading && !result && !error && (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/80 px-6 py-14 text-center">
+                <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-teal-50 text-teal-700">
+                  <Microscope className="size-6" />
+                </div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Consulta la literatura científica en fisioterapia
+                </h2>
+                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-600">
+                  Formula tu duda clínica en español o inglés o abre una consulta
+                  guardada en tu historial. PhysioResearch recuperará evidencia
+                  abierta, sintetizará hallazgos trazables y permitirá exportar
+                  notas clínicas limpias.
+                </p>
+              </div>
+            )}
+
+            {/* Sin resultados */}
+            {!loading && result && result.studies.length === 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  No se encontraron estudios con estos criterios
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-600">
+                  Prueba a relajar los filtros de tipo de estudio, ampliar el
+                  rango de años o desactivar &ldquo;Solo acceso abierto&rdquo;.
+                </p>
+              </div>
+            )}
+
+            {/* Lista de tarjetas de estudios */}
+            {!loading &&
+              result &&
+              result.studies.map((study) => {
+                const isSupporting = selectedClaim
+                  ? selectedClaim.supporting_study_ids.includes(study.id)
+                  : false;
+                const isContradicting = selectedClaim
+                  ? selectedClaim.contradicting_study_ids.includes(study.id)
+                  : false;
+                const traceabilityRole = isSupporting
+                  ? 'supporting'
+                  : isContradicting
+                    ? 'contradicting'
+                    : null;
+
+                return (
+                  <StudyCard
+                    key={study.id}
+                    study={study}
+                    citationNumber={citationNumberByStudyId.get(study.id)}
+                    traceabilityRole={traceabilityRole}
+                    activeClaimId={selectedClaim?.claim_id ?? null}
+                    isDimmed={
+                      selectedClaim !== null && traceabilityRole === null
+                    }
+                    isFocused={focusedStudyId === study.id}
+                    onOpenDetail={handleOpenDetail}
+                  />
+                );
+              })}
+          </section>
+
+          {/* Panel lateral fijo en escritorio */}
+          <aside
+            aria-label="Estrategia de búsqueda utilizada"
+            className="hidden lg:col-span-4 lg:block xl:col-span-3"
+          >
+            <div className="sticky top-6">
+              <SearchStrategyPanel
+                strategy={result?.strategy ?? null}
+                audit={result?.audit ?? null}
+              />
+            </div>
+          </aside>
+        </div>
+      </main>
+
+      {/* Drawer de Ficha Clínica Detallada (Fase 3) */}
+      <StudyDetailDrawer
+        study={detailStudy}
+        open={detailStudy !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailStudyId(null);
+        }}
+        fullTextSections={
+          detailStudy ? (fullTextByStudyId[detailStudy.id] ?? []) : []
+        }
+        onFullTextLoaded={handleFullTextLoaded}
+      />
+
+      {/* Drawer de Autenticación (Fase 4) */}
+      <AuthSheet
+        open={authOpen}
+        onOpenChange={setAuthOpen}
+        supabaseConfigured={supabaseConfigured}
+        onAuthenticated={() => void loadHistory()}
+      />
+    </div>
+  );
+}
