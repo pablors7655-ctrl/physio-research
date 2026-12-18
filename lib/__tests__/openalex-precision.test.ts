@@ -6,6 +6,7 @@ import {
   evaluateOpenAlexOnlyRelevance,
   executeClinicalSearch,
   filterIrrelevantOpenAlexOnlyStudies,
+  matchesBroadCompatiblePopulation,
   rankRetrievedStudies,
 } from '@/lib/search';
 import {
@@ -143,7 +144,7 @@ describe('Precisión de OpenAlex — title_and_abstract.search y filtro semánti
       }),
     ])[0];
 
-    const evaluation = evaluateOpenAlexOnlyRelevance(injectionStudy, strategy, 10);
+    const evaluation = evaluateOpenAlexOnlyRelevance(injectionStudy, strategy);
     expect(evaluation.keep).toBe(false);
     expect(evaluation.matchedPopulationCount).toBe(1);
     expect(evaluation.matchedActionCount).toBe(0);
@@ -297,6 +298,356 @@ describe('Precisión de OpenAlex — title_and_abstract.search y filtro semánti
     ]);
     expect(
       filterIrrelevantOpenAlexOnlyStudies(singleResult, singleConceptStrategy)
+    ).toHaveLength(1);
+  });
+
+  it('10. adversarial — descarta misma intervención en patología anatómica equivocada (Aquiles, fascitis plantar, manguito, epicondilalgia)', () => {
+    const patellarStrategy = buildClinicalSearchStrategy(
+      'Ejercicio excéntrico frente a ondas de choque en tendinopatía rotuliana',
+      DEFAULT_FILTERS
+    );
+
+    const wrongPathologyStudies = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/achilles-both',
+        openAlexUrl: 'https://openalex.org/W3001',
+        title:
+          'Eccentric exercise versus extracorporeal shockwave therapy for insertional Achilles tendinopathy',
+        abstract:
+          'Randomized trial comparing eccentric loading and ESWT in patients with midportion and insertional Achilles tendinopathy.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/plantar-eswt',
+        openAlexUrl: 'https://openalex.org/W3002',
+        title: 'Extracorporeal shockwave therapy for chronic plantar fasciitis',
+        abstract:
+          'ESWT compared with eccentric calf stretching in plantar heel pain.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/elbow-ecc',
+        openAlexUrl: 'https://openalex.org/W3003',
+        title:
+          'Eccentric exercise and shockwave therapy for lateral epicondylalgia',
+        abstract: 'Trial in patients with chronic tennis elbow.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/rotator-eswt',
+        openAlexUrl: 'https://openalex.org/W3004',
+        title:
+          'Shockwave therapy versus eccentric training in rotator cuff tendinopathy',
+        abstract: 'Shoulder pain outcomes at 12 weeks.',
+      }),
+    ]);
+
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(wrongPathologyStudies, patellarStrategy)
+    ).toHaveLength(0);
+  });
+
+  it('11. adversarial — conserva poblaciones amplias compatibles (lower extremity / lower limb / knee tendinopathy) y rechaza contradicciones anatómicas', () => {
+    const patellarStrategy = buildClinicalSearchStrategy(
+      'Ejercicio excéntrico frente a ondas de choque en tendinopatía rotuliana',
+      DEFAULT_FILTERS
+    );
+
+    const broadCompatible = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/broad-lower-ext',
+        openAlexUrl: 'https://openalex.org/W3101',
+        title:
+          'Eccentric exercise versus shockwave therapy in lower extremity tendinopathy',
+        abstract:
+          'Systematic review evaluating loading protocols and ESWT across lower extremity tendinopathies.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/broad-lower-limb',
+        openAlexUrl: 'https://openalex.org/W3102',
+        title: 'Eccentric loading for lower limb tendinopathy: meta-analysis',
+        abstract: 'Pooled clinical outcomes in lower limb tendinopathies.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/broad-knee',
+        openAlexUrl: 'https://openalex.org/W3103',
+        title: 'Focused ESWT for chronic knee tendinopathy',
+        abstract: 'Pain and function after shockwave therapy.',
+      }),
+    ]);
+
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(broadCompatible, patellarStrategy)
+    ).toHaveLength(3);
+
+    expect(
+      matchesBroadCompatiblePopulation(
+        patellarStrategy.concepts.filter((c) => c.role === 'population'),
+        'eccentric exercise for achilles tendinopathy'
+      )
+    ).toBe(false);
+    expect(
+      matchesBroadCompatiblePopulation(
+        patellarStrategy.concepts.filter((c) => c.role === 'population'),
+        'knee tendinopathy with achilles tendinopathy comparison'
+      )
+    ).toBe(false);
+  });
+
+  it('12. adversarial — pocos resultados (1-2 candidatos) NO salvan estudios con patología equivocada o cero coincidencias', () => {
+    const neckStrategy = buildClinicalSearchStrategy(
+      'Punción seca en dolor miofascial cervical',
+      DEFAULT_FILTERS
+    );
+    const wrongSiteSingleResult = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/sparse-wrong-site',
+        openAlexUrl: 'https://openalex.org/W3201',
+        title: 'Trigger point dry needling for plantar fasciitis: randomized trial',
+        abstract: 'Heel pain improved after dry needling.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(wrongSiteSingleResult, neckStrategy)
+    ).toHaveLength(0);
+
+    // También en Caso C (consulta de concepto general con <= 3 candidatos sin coincidencias)
+    const generalStrategy = {
+      ...buildClinicalSearchStrategy('rehabilitacion vestibular', DEFAULT_FILTERS),
+      concepts: [
+        {
+          originalTerm: 'rehabilitación vestibular',
+          englishTerm: 'vestibular rehabilitation',
+          synonyms: ['vestibular rehabilitation'],
+          role: 'general' as const,
+        },
+      ],
+    };
+    const unrelatedGeneral = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/sparse-unrelated',
+        openAlexUrl: 'https://openalex.org/W3202',
+        title: 'Postoperative knee arthroplasty analgesia protocol',
+        abstract: 'Opioid sparing pain control after total knee replacement.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(unrelatedGeneral, generalStrategy)
+    ).toHaveLength(0);
+  });
+
+  it('13. adversarial — términos ambiguos: rechaza ultrasonido terapéutico vs ejercicio terapéutico y NMES vs entrenamiento neuromuscular', () => {
+    const lbpStrategy = buildClinicalSearchStrategy(
+      'Terapia manual y ejercicio terapéutico en dolor lumbar crónico',
+      DEFAULT_FILTERS
+    );
+    const therapeuticUltrasound = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/ambig-ultrasound',
+        openAlexUrl: 'https://openalex.org/W3301',
+        title:
+          'Therapeutic ultrasound in chronic low back pain: systematic review',
+        abstract:
+          'A manual search of databases was performed to evaluate therapeutic ultrasound for chronic low back pain.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(therapeuticUltrasound, lbpStrategy)
+    ).toHaveLength(0);
+
+    const aclStrategy = buildClinicalSearchStrategy(
+      'Entrenamiento neuromuscular en reconstrucción del ligamento cruzado anterior',
+      DEFAULT_FILTERS
+    );
+    const nmesAndPrevention = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/ambig-nmes',
+        openAlexUrl: 'https://openalex.org/W3302',
+        title:
+          'A Modified Neuromuscular Electrical Stimulation Protocol for Quadriceps Strength Training Following Anterior Cruciate Ligament Reconstruction',
+        abstract:
+          'Evaluated neuromuscular electrical stimulation (NMES) added to standard care after ACL reconstruction.',
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/ambig-prevention',
+        openAlexUrl: 'https://openalex.org/W3303',
+        title:
+          'Neuromuscular training for primary ACL injury prevention in female athletes',
+        abstract:
+          'Prevention of anterior cruciate ligament injury in uninjured youth soccer players.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(nmesAndPrevention, aclStrategy)
+    ).toHaveLength(0);
+  });
+
+  it('14. adversarial — sinónimos refinados (patellar tendinosis, jumpers knee, rESWT, fESWT, manual therapies) y no contaminación entre grupos', () => {
+    const patellarStrategy = buildClinicalSearchStrategy(
+      'Ejercicio excéntrico frente a ondas de choque en tendinopatía rotuliana',
+      DEFAULT_FILTERS
+    );
+    // Simular sinónimo genérico emitido por un traductor IA ("tendinopathy")
+    const strategyWithGenericSynonym = {
+      ...patellarStrategy,
+      concepts: patellarStrategy.concepts.map((c) =>
+        c.englishTerm === 'patellar tendinopathy'
+          ? { ...c, synonyms: [...c.synonyms, 'tendinopathy'] }
+          : c
+      ),
+    };
+
+    const refinedSynonyms = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/syn-tendinosis',
+        openAlexUrl: 'https://openalex.org/W3401',
+        title: 'Patellar tendinosis treated with rESWT and fESWT',
+        abstract: 'Radial and focused ESWT improved pain in jumpers knee.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(
+        refinedSynonyms,
+        strategyWithGenericSynonym
+      )
+    ).toHaveLength(1);
+
+    // El sinónimo genérico "tendinopathy" NO debe contaminar hacia manguito rotador
+    const shoulderFalsePositive = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/cross-rotator',
+        openAlexUrl: 'https://openalex.org/W3402',
+        title:
+          'Extracorporeal shockwave therapy for rotator cuff tendinopathy',
+        abstract:
+          'Subacromial impingement syndrome treated with shockwave therapy.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(
+        shoulderFalsePositive,
+        strategyWithGenericSynonym
+      )
+    ).toHaveLength(0);
+
+    // Dolor lumbar agudo NO debe activar equivalencias de dolor lumbar crónico, y "manual therapies" sí coincide
+    const acuteLbpStrategy = {
+      ...buildClinicalSearchStrategy('Terapia manual en dolor lumbar agudo', DEFAULT_FILTERS),
+      concepts: [
+        {
+          originalTerm: 'dolor lumbar agudo',
+          englishTerm: 'acute low back pain',
+          synonyms: ['acute low back pain', 'low back pain'],
+          role: 'population' as const,
+        },
+        {
+          originalTerm: 'terapia manual',
+          englishTerm: 'manual therapy',
+          synonyms: ['manual therapy'],
+          role: 'intervention' as const,
+        },
+      ],
+    };
+    const manualTherapiesStudy = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/manual-plural',
+        openAlexUrl: 'https://openalex.org/W3403',
+        title: 'Manual therapies for acute low back pain',
+        abstract: 'Randomized trial of manual therapies in primary care.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(manualTherapiesStudy, acuteLbpStrategy)
+    ).toHaveLength(1);
+
+    // Subtipo específico ("spinal manipulation") NO debe expandirse hacia atrás a "joint mobilization"
+    const manipulationOnlyStrategy = {
+      ...acuteLbpStrategy,
+      concepts: [
+        acuteLbpStrategy.concepts[0],
+        {
+          originalTerm: 'manipulación vertebral',
+          englishTerm: 'spinal manipulation',
+          synonyms: ['spinal manipulation'],
+          role: 'intervention' as const,
+        },
+      ],
+    };
+    const mobilizationOnlyStudy = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/mob-only',
+        openAlexUrl: 'https://openalex.org/W3404',
+        title: 'Gentle joint mobilization for acute low back pain',
+        abstract: 'Passive oscillatory mobilization without thrust.',
+      }),
+    ]);
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(
+        mobilizationOnlyStudy,
+        manipulationOnlyStrategy
+      )
+    ).toHaveLength(0);
+  });
+
+  it('15. adversarial — estudios exclusivos de OpenAlex sin abstract y corroboración PubMed/Europe PMC', () => {
+    const neckStrategy = buildClinicalSearchStrategy(
+      'Punción seca en dolor miofascial cervical',
+      DEFAULT_FILTERS
+    );
+
+    const noAbstractRecords = normalizeOpenAlexRecords([
+      makeOpenAlexRecord({
+        doi: '10.1000/noabs-valid',
+        openAlexUrl: 'https://openalex.org/W3501',
+        title: 'Dry needling for cervical myofascial pain syndrome',
+        abstract: null,
+        abstractSections: [],
+      }),
+      makeOpenAlexRecord({
+        doi: '10.1000/noabs-missing-int',
+        openAlexUrl: 'https://openalex.org/W3502',
+        title: 'Cervical myofascial pain syndrome: clinical overview',
+        abstract: null,
+        abstractSections: [],
+      }),
+    ]);
+
+    const filteredNoAbs = filterIrrelevantOpenAlexOnlyStudies(
+      noAbstractRecords,
+      neckStrategy
+    );
+    expect(filteredNoAbs.map((s) => s.doi)).toEqual(['10.1000/noabs-valid']);
+
+    // Estudio corroborado por Europe PMC se conserva aunque no tenga abstract ni coincidencia léxica directa
+    const europeCorroborated = normalizeStudies(
+      deduplicateRecords([
+        {
+          source: 'europe_pmc',
+          title: 'Cervical myofascial pain syndrome: clinical overview',
+          authors: ['C. Reviewer'],
+          journal: 'Eur J Phys Rehabil Med',
+          year: 2023,
+          pmid: '88776655',
+          pmcid: null,
+          doi: '10.1000/epmc-corroborated',
+          sourceUrl: 'https://europepmc.org/article/MED/88776655',
+          publicationTypes: ['Journal Article'],
+          meshTerms: [],
+          abstract: null,
+          abstractSections: [],
+          isOpenAccess: false,
+          pmcOpenAccess: false,
+          openAccessUrl: null,
+          license: null,
+        },
+        makeOpenAlexRecord({
+          doi: '10.1000/epmc-corroborated',
+          pmid: '88776655',
+          title: 'Cervical myofascial pain syndrome: clinical overview',
+          abstract: null,
+          abstractSections: [],
+        }),
+      ]).records
+    );
+    expect(
+      filterIrrelevantOpenAlexOnlyStudies(europeCorroborated, neckStrategy)
     ).toHaveLength(1);
   });
 

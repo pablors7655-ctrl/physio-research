@@ -28,6 +28,7 @@ export { prepareClinicalSearchStrategy } from '@/lib/search/gemini-translator';
 export {
   evaluateOpenAlexOnlyRelevance,
   filterIrrelevantOpenAlexOnlyStudies,
+  matchesBroadCompatiblePopulation,
   rankRetrievedStudies,
 } from '@/lib/search/ranking';
 export {

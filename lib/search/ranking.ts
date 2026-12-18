@@ -215,17 +215,31 @@ export function rankRetrievedStudies(
 }
 
 /**
- * Grupos de equivalencia clínica para evaluar cobertura semántica en
- * registros exclusivos de OpenAlex sin exigir coincidencias literales exactas.
+ * Grupos simétricos de sinonimia clínica exacta para resultados exclusivos de OpenAlex.
+ * Cada miembro representa el mismo concepto clínico en dirección bidireccional.
  */
-const OPENALEX_CLINICAL_EQUIVALENCE_GROUPS: string[][] = [
+const OPENALEX_SYMMETRIC_EQUIVALENCE_GROUPS: string[][] = [
+  [
+    'patellar tendinopathy',
+    'patellar tendinitis',
+    'patellar tendonitis',
+    'patellar tendonopathy',
+    'patellar tendinosis',
+    'patellar tendon pain',
+    'jumper knee',
+    'jumpers knee',
+    'tendinopatia rotuliana',
+    'tendinitis rotuliana',
+    'tendinosis rotuliana',
+    'rodilla del saltador',
+  ],
   [
     'eccentric exercise',
+    'eccentric exercises',
     'eccentric training',
     'eccentric loading',
     'eccentric decline',
     'eccentric squat',
-    'eccentric contraction',
     'eccentric protocol',
     'eccentric strengthening',
     'eccentric rehabilitation',
@@ -245,36 +259,17 @@ const OPENALEX_CLINICAL_EQUIVALENCE_GROUPS: string[][] = [
     'eswt',
     'r eswt',
     'f eswt',
+    'reswt',
+    'feswt',
     'ondas de choque',
   ],
   [
-    'patellar tendinopathy',
-    'patellar tendinitis',
-    'patellar tendonitis',
-    'patellar tendonopathy',
-    'patellar tendon pain',
-    'jumper knee',
-    'tendinopatia rotuliana',
-    'tendinitis rotuliana',
-    'rodilla del saltador',
+    'dry needling',
+    'trigger point dry needling',
+    'deep dry needling',
+    'superficial dry needling',
+    'puncion seca',
   ],
-  [
-    'manual therapy',
-    'manipulative therapy',
-    'joint mobilization',
-    'joint mobilisation',
-    'spinal manipulation',
-    'osteopathic manipulation',
-    'terapia manual',
-  ],
-  [
-    'therapeutic exercise',
-    'exercise therapy',
-    'supervised exercise',
-    'exercise rehabilitation',
-    'ejercicio terapeutico',
-  ],
-  ['dry needling', 'trigger point dry needling', 'puncion seca'],
   [
     'cervical myofascial pain',
     'myofascial neck pain',
@@ -286,30 +281,129 @@ const OPENALEX_CLINICAL_EQUIVALENCE_GROUPS: string[][] = [
     'anterior cruciate ligament reconstruction',
     'acl reconstruction',
     'aclr',
-    'ligamento cruzado anterior',
-  ],
-  [
-    'neuromuscular training',
-    'neuromuscular exercise',
-    'proprioceptive training',
-    'perturbation training',
-    'entrenamiento neuromuscular',
-  ],
-  [
-    'subacromial impingement syndrome',
-    'subacromial pain syndrome',
-    'shoulder impingement',
-    'rotator cuff tendinopathy',
-    'sindrome subacromial',
+    'reconstruccion del ligamento cruzado anterior',
+    'reconstruccion ligamento cruzado anterior',
   ],
   ['low back pain', 'lower back pain', 'lumbar pain', 'lumbalgia', 'dolor lumbar'],
-  [
-    'chronic low back pain',
-    'chronic nonspecific low back pain',
-    'chronic non specific low back pain',
-    'dolor lumbar cronico',
-  ],
 ];
+
+/**
+ * Expansiones direccionales (padre -> subtipos/equivalentes válidos).
+ * Un concepto específico NO se amplía hacia atrás ni hacia otros subtipos.
+ */
+const OPENALEX_DIRECTIONAL_PARENT_EXPANSIONS: Array<{
+  triggers: string[];
+  expansions: string[];
+}> = [
+  {
+    triggers: [
+      'manual therapy',
+      'manual therapies',
+      'manipulative therapy',
+      'terapia manual',
+    ],
+    expansions: [
+      'manual therapy',
+      'manual therapies',
+      'manipulative therapy',
+      'orthopaedic manual therapy',
+      'orthopedic manual therapy',
+      'joint mobilization',
+      'joint mobilisation',
+      'spinal manipulation',
+      'terapia manual',
+    ],
+  },
+  {
+    triggers: [
+      'therapeutic exercise',
+      'therapeutic exercises',
+      'exercise therapy',
+      'ejercicio terapeutico',
+    ],
+    expansions: [
+      'therapeutic exercise',
+      'therapeutic exercises',
+      'exercise therapy',
+      'supervised exercise',
+      'exercise rehabilitation',
+      'ejercicio terapeutico',
+    ],
+  },
+  {
+    triggers: [
+      'neuromuscular training',
+      'neuromuscular exercise',
+      'neuromuscular exercises',
+      'entrenamiento neuromuscular',
+    ],
+    expansions: [
+      'neuromuscular training',
+      'neuromuscular exercise',
+      'neuromuscular exercises',
+      'proprioceptive training',
+      'perturbation training',
+      'entrenamiento neuromuscular',
+    ],
+  },
+  {
+    triggers: [
+      'chronic low back pain',
+      'chronic nonspecific low back pain',
+      'chronic non specific low back pain',
+      'dolor lumbar cronico',
+    ],
+    expansions: [
+      'chronic low back pain',
+      'chronic nonspecific low back pain',
+      'chronic non specific low back pain',
+      'chronic lumbar pain',
+      'dolor lumbar cronico',
+    ],
+  },
+  {
+    triggers: [
+      'subacromial impingement syndrome',
+      'subacromial pain syndrome',
+      'shoulder impingement',
+      'sindrome subacromial',
+    ],
+    expansions: [
+      'subacromial impingement syndrome',
+      'subacromial pain syndrome',
+      'shoulder impingement',
+      'rotator cuff related shoulder pain',
+      'rotator cuff tendinopathy',
+      'sindrome subacromial',
+    ],
+  },
+];
+
+/**
+ * Términos demasiado genéricos de una sola palabra que nunca deben sustituir
+ * a un concepto compuesto (p. ej., "tendinopathy" dentro de "patellar tendinopathy").
+ */
+const OVERBROAD_SINGLE_WORD_SYNONYMS = new Set([
+  ...GENERIC_RANKING_MODIFIERS,
+  'tendinopathy',
+  'tendinitis',
+  'tendonitis',
+  'tendonosis',
+  'tendon',
+  'shoulder',
+  'knee',
+  'ankle',
+  'hip',
+  'elbow',
+  'neck',
+  'lumbar',
+  'cervical',
+  'back',
+  'spine',
+  'spinal',
+  'ligament',
+  'reconstruction',
+]);
 
 /**
  * Tokens que por sí solos resultan demasiado ambiguos fuera de una frase
@@ -343,7 +437,172 @@ const AMBIGUOUS_SOLO_TOKENS = new Set([
   'posterior',
   'lateral',
   'medial',
+  'therapeutic',
+  'neuromuscular',
+  'supervised',
+  'proprioceptive',
+  'perturbation',
+  'resistance',
 ]);
+
+/**
+ * Descriptores compatibles exigidos cerca cuando una frase multi-palabra
+ * queda reducida a un único token distintivo tras retirar modificadores genéricos.
+ */
+const EXERCISE_ACTION_COMPANIONS = new Set([
+  'exercise',
+  'exercises',
+  'training',
+  'loading',
+  'rehabilitation',
+  'rehab',
+  'strengthening',
+  'squat',
+  'squats',
+  'decline',
+  'proprioceptive',
+  'perturbation',
+]);
+
+const THERAPY_ACTION_COMPANIONS = new Set([
+  'therapy',
+  'therapies',
+  'mobilization',
+  'mobilisation',
+  'manipulation',
+  'exercise',
+  'exercises',
+  'training',
+  'rehabilitation',
+]);
+
+const INCOMPATIBLE_FOLLOWING_TOKENS: Record<string, Set<string>> = {
+  therapeutic: new Set(['ultrasound', 'laser', 'alliance', 'modality', 'modalities']),
+  neuromuscular: new Set(['electrical', 'blockade', 'blocking', 'junction', 'disease']),
+  manual: new Set(['search', 'searches', 'review', 'screening', 'extraction', 'check']),
+  eccentric: new Set(['wear', 'hypertrophy', 'remodeling']),
+};
+
+/**
+ * Reglas de población amplia compatible (padre anatómico/nosológico que incluye
+ * a la población solicitada) y sitios anatómicos incompatibles.
+ */
+const BROAD_POPULATION_COMPATIBILITY_RULES: Array<{
+  populationTriggers: string[];
+  broadUmbrellaPhrases: string[];
+  narrowCompatiblePhrases?: string[];
+  incompatibleSites: string[];
+}> = [
+  {
+    populationTriggers: [
+      'patellar tendinopathy',
+      'patellar tendinitis',
+      'patellar tendinosis',
+      'jumper knee',
+      'jumpers knee',
+      'tendinopatia rotuliana',
+    ],
+    broadUmbrellaPhrases: [
+      'lower extremity tendinopathy',
+      'lower extremity tendinopathies',
+      'lower limb tendinopathy',
+      'lower limb tendinopathies',
+      'extensor mechanism tendinopathy',
+    ],
+    narrowCompatiblePhrases: [
+      'knee tendinopathy',
+      'knee tendinopathies',
+      'knee tendinosis',
+    ],
+    incompatibleSites: [
+      'achilles',
+      'plantar',
+      'rotator cuff',
+      'lateral epicondyl',
+      'tennis elbow',
+      'gluteal',
+    ],
+  },
+  {
+    populationTriggers: ['achilles tendinopathy', 'tendinopatia aquilea'],
+    broadUmbrellaPhrases: [
+      'lower extremity tendinopathy',
+      'lower extremity tendinopathies',
+      'lower limb tendinopathy',
+      'lower limb tendinopathies',
+    ],
+    narrowCompatiblePhrases: ['ankle tendinopathy'],
+    incompatibleSites: [
+      'patellar',
+      'plantar',
+      'rotator cuff',
+      'lateral epicondyl',
+      'tennis elbow',
+    ],
+  },
+  {
+    populationTriggers: [
+      'chronic low back pain',
+      'low back pain',
+      'dolor lumbar cronico',
+      'dolor lumbar',
+      'lumbalgia',
+    ],
+    broadUmbrellaPhrases: ['spinal pain', 'lumbar spine pain'],
+    narrowCompatiblePhrases: ['back pain'],
+    incompatibleSites: [
+      'cervical',
+      'neck',
+      'patellar',
+      'achilles',
+      'plantar',
+      'shoulder',
+    ],
+  },
+  {
+    populationTriggers: [
+      'cervical myofascial pain',
+      'neck pain',
+      'dolor miofascial cervical',
+      'cervicalgia',
+    ],
+    broadUmbrellaPhrases: ['cervical spine pain', 'neck and shoulder pain'],
+    narrowCompatiblePhrases: ['cervical pain'],
+    incompatibleSites: [
+      'lumbar',
+      'low back',
+      'patellar',
+      'achilles',
+      'plantar',
+    ],
+  },
+  {
+    populationTriggers: [
+      'subacromial impingement syndrome',
+      'subacromial pain syndrome',
+      'sindrome subacromial',
+    ],
+    broadUmbrellaPhrases: ['rotator cuff related shoulder pain'],
+    narrowCompatiblePhrases: ['shoulder pain'],
+    incompatibleSites: [
+      'lumbar',
+      'patellar',
+      'achilles',
+      'plantar',
+      'knee',
+    ],
+  },
+  {
+    populationTriggers: [
+      'anterior cruciate ligament reconstruction',
+      'acl reconstruction',
+      'aclr',
+      'reconstruccion del ligamento cruzado anterior',
+    ],
+    broadUmbrellaPhrases: ['knee ligament reconstruction', 'cruciate ligament reconstruction'],
+    incompatibleSites: ['ankle', 'shoulder', 'lumbar', 'cervical', 'elbow'],
+  },
+];
 
 function normalizeClinicalComparisonText(input: string): string {
   return input
@@ -367,18 +626,39 @@ function containsWholePhrase(normalizedHaystack: string, normalizedPhrase: strin
 }
 
 function expandConceptPhrases(concept: ClinicalConcept): string[] {
-  const seedPhrases = [concept.englishTerm, ...concept.synonyms]
+  const normalizedEnglish = normalizeClinicalComparisonText(concept.englishTerm);
+  const isCompoundEnglish = normalizedEnglish.split(' ').filter(Boolean).length >= 2;
+
+  const rawSeeds = [concept.englishTerm, ...concept.synonyms]
     .map(normalizeClinicalComparisonText)
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((seed) => {
+      if (
+        normalizedEnglish === 'anterior cruciate ligament reconstruction' &&
+        (seed === 'anterior cruciate ligament' || seed === 'acl injury')
+      ) {
+        return false;
+      }
+      if (!isCompoundEnglish) return true;
+      const tokens = seed.split(' ');
+      return !(tokens.length === 1 && OVERBROAD_SINGLE_WORD_SYNONYMS.has(tokens[0]));
+    });
 
-  const expanded = new Set<string>(seedPhrases);
+  const expanded = new Set<string>(rawSeeds);
 
-  for (const group of OPENALEX_CLINICAL_EQUIVALENCE_GROUPS) {
-    const overlapsGroup = seedPhrases.some((seed) =>
-      group.some((member) => seed === member || seed.includes(member) || member.includes(seed))
-    );
-    if (overlapsGroup) {
+  // 1. Sinonimia simétrica mediante coincidencia exacta normalizada
+  for (const group of OPENALEX_SYMMETRIC_EQUIVALENCE_GROUPS) {
+    if (rawSeeds.some((seed) => group.includes(seed))) {
       for (const member of group) {
+        expanded.add(member);
+      }
+    }
+  }
+
+  // 2. Expansiones direccionales padre -> subtipos mediante coincidencia exacta normalizada
+  for (const rule of OPENALEX_DIRECTIONAL_PARENT_EXPANSIONS) {
+    if (rawSeeds.some((seed) => rule.triggers.includes(seed))) {
+      for (const member of rule.expansions) {
         expanded.add(member);
       }
     }
@@ -387,20 +667,53 @@ function expandConceptPhrases(concept: ClinicalConcept): string[] {
   return Array.from(expanded);
 }
 
+function hasCompatibleCompanionWithinWindow(
+  haystackTokens: string[],
+  soloToken: string,
+  companionTokens: Set<string>,
+  windowSize = 3
+): boolean {
+  const blockedNext = INCOMPATIBLE_FOLLOWING_TOKENS[soloToken];
+
+  for (let i = 0; i < haystackTokens.length; i++) {
+    const tok = haystackTokens[i];
+    const isExactOrStem =
+      tok === soloToken || (soloToken.length >= 7 && tok.startsWith(soloToken));
+    if (!isExactOrStem) continue;
+
+    const nextTok = haystackTokens[i + 1];
+    if (blockedNext && nextTok && blockedNext.has(nextTok)) {
+      continue;
+    }
+
+    const start = Math.max(0, i - windowSize);
+    const end = Math.min(haystackTokens.length - 1, i + windowSize);
+    for (let j = start; j <= end; j++) {
+      if (j === i) continue;
+      if (companionTokens.has(haystackTokens[j])) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function doesConceptMatchTitleOrAbstract(
   concept: ClinicalConcept,
-  normalizedHaystack: string
+  normalizedHaystack: string,
+  haystackTokens: string[]
 ): boolean {
   const expandedPhrases = expandConceptPhrases(concept);
 
-  // 1. Coincidencia por frase/sinónimo clínico completo (incluyendo variantes espaciadas/acrónimos)
+  // 1. Coincidencia exacta por frase o sinónimo clínico completo
   for (const phrase of expandedPhrases) {
     if (containsWholePhrase(normalizedHaystack, phrase)) {
       return true;
     }
   }
 
-  // 2. Coincidencia por co-ocurrencia de tokens distintivos (sin exigir orden literal exacto)
+  // 2. Coincidencia por tokens distintivos con protección frente a adjetivos sueltos
   for (const phrase of expandedPhrases) {
     const allTokens = phrase.split(' ').filter((t) => t.length >= 3);
     if (allTokens.length === 0) continue;
@@ -408,26 +721,106 @@ function doesConceptMatchTitleOrAbstract(
     const distinctive = allTokens.filter((t) => !GENERIC_RANKING_MODIFIERS.has(t));
     if (distinctive.length === 0) continue;
 
+    // 2A. Múltiples tokens distintivos: exige todos en el texto
     if (distinctive.length >= 2) {
       const allPresent = distinctive.every((t) =>
         containsWholePhrase(normalizedHaystack, t)
       );
       if (allPresent) return true;
-    } else {
-      const solo = distinctive[0];
-      if (!AMBIGUOUS_SOLO_TOKENS.has(solo) && solo.length >= 4) {
-        // Permite coincidencia morfológica para términos inequívocos (p. ej. "eccentric" / "eccentrically")
-        if (allTokens.length <= 2 || solo.length >= 7) {
+      continue;
+    }
+
+    const solo = distinctive[0];
+
+    // 2B. Término clínico inequívoco que originalmente era una sola palabra (p. ej., ESWT, shockwave, ACLR)
+    if (allTokens.length === 1) {
+      if (!AMBIGUOUS_SOLO_TOKENS.has(solo) && !GENERIC_RANKING_MODIFIERS.has(solo) && solo.length >= 4) {
+        if (solo.length >= 7) {
           const stemPattern = new RegExp(`(?:^|\\s)${escapeRegex(solo)}[a-z]*?(?:\\s|$)`);
-          if (stemPattern.test(normalizedHaystack)) {
-            return true;
-          }
+          if (stemPattern.test(normalizedHaystack)) return true;
+        } else if (containsWholePhrase(normalizedHaystack, solo)) {
+          return true;
+        }
+      }
+      continue;
+    }
+
+    // 2C. Frase multi-palabra reducida a 1 token distintivo (p. ej., "therapeutic exercise", "neuromuscular training"):
+    // exige un descriptor compatible cercano y bloquea pares incompatibles (p. ej., "therapeutic ultrasound", "NMES").
+    if (solo.length < 4) continue;
+    const droppedModifiers = allTokens.filter((t) => GENERIC_RANKING_MODIFIERS.has(t));
+    const expectsExerciseCompanion = droppedModifiers.some(
+      (m) => m === 'exercise' || m === 'training' || m === 'rehabilitation'
+    );
+    const companionSet = expectsExerciseCompanion
+      ? EXERCISE_ACTION_COMPANIONS
+      : THERAPY_ACTION_COMPANIONS;
+
+    if (hasCompatibleCompanionWithinWindow(haystackTokens, solo, companionSet, 3)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Comprueba si el estudio cubre explícitamente una población amplia clínicamente
+ * compatible que engloba a la población consultada (p. ej. "lower extremity tendinopathy"
+ * para "patellar tendinopathy"), rechazando patologías anatómicas ajenas como
+ * tendinopatía aquílea, fascitis plantar, manguito rotador o epicondilalgia lateral.
+ */
+export function matchesBroadCompatiblePopulation(
+  populationConcepts: ClinicalConcept[],
+  normalizedHaystack: string
+): boolean {
+  if (populationConcepts.length === 0) return false;
+
+  for (const concept of populationConcepts) {
+    const seeds = [concept.englishTerm, ...concept.synonyms]
+      .map(normalizeClinicalComparisonText)
+      .filter(Boolean);
+
+    for (const rule of BROAD_POPULATION_COMPATIBILITY_RULES) {
+      if (!seeds.some((seed) => rule.populationTriggers.includes(seed))) {
+        continue;
+      }
+
+      // Paraguas anatómico amplio explícito (p. ej., "lower extremity tendinopathy"):
+      // válido incluso si el estudio lista también otros tendones del mismo paraguas.
+      if (
+        rule.broadUmbrellaPhrases.some((umbrella) =>
+          containsWholePhrase(normalizedHaystack, umbrella)
+        )
+      ) {
+        return true;
+      }
+
+      // Población amplia acotada (p. ej., "knee tendinopathy"):
+      // válida únicamente si no existe contradicción anatómica con sitios incompatibles.
+      if (
+        rule.narrowCompatiblePhrases?.some((narrow) =>
+          containsWholePhrase(normalizedHaystack, narrow)
+        )
+      ) {
+        const hasIncompatibleSite = rule.incompatibleSites.some((site) =>
+          normalizedHaystack.includes(site)
+        );
+        if (!hasIncompatibleSite) {
+          return true;
         }
       }
     }
   }
 
   return false;
+}
+
+function isSpecificSecondaryConcept(concept: ClinicalConcept): boolean {
+  const tokens = normalizeClinicalComparisonText(concept.englishTerm)
+    .split(' ')
+    .filter((t) => t.length >= 3);
+  return tokens.some((t) => !GENERIC_RANKING_MODIFIERS.has(t));
 }
 
 export interface OpenAlexRelevanceEvaluation {
@@ -446,8 +839,7 @@ export interface OpenAlexRelevanceEvaluation {
  */
 export function evaluateOpenAlexOnlyRelevance(
   study: NormalizedStudy,
-  strategy: ClinicalSearchStrategy,
-  totalCandidateStudiesCount: number
+  strategy: ClinicalSearchStrategy
 ): OpenAlexRelevanceEvaluation {
   const isOpenAlexOnly =
     study.sources?.length === 1 && study.sources[0] === 'openalex';
@@ -477,6 +869,7 @@ export function evaluateOpenAlexOnlyRelevance(
   const haystack = normalizeClinicalComparisonText(
     `${study.title} ${study.abstract ?? ''}`
   );
+  const haystackTokens = haystack.split(' ').filter(Boolean);
 
   const populationConcepts = strategy.concepts.filter(
     (c) => c.role === 'population'
@@ -484,24 +877,32 @@ export function evaluateOpenAlexOnlyRelevance(
   const actionConcepts = strategy.concepts.filter(
     (c) => c.role === 'intervention' || c.role === 'comparator'
   );
+  const secondaryConcepts = strategy.concepts.filter(
+    (c) =>
+      (c.role === 'outcome' || c.role === 'general') &&
+      isSpecificSecondaryConcept(c)
+  );
   const anchorConcepts =
     populationConcepts.length > 0 || actionConcepts.length > 0
       ? [...populationConcepts, ...actionConcepts]
       : strategy.concepts;
 
   const matchedPopulationCount = populationConcepts.filter((c) =>
-    doesConceptMatchTitleOrAbstract(c, haystack)
+    doesConceptMatchTitleOrAbstract(c, haystack, haystackTokens)
   ).length;
   const matchedActionCount = actionConcepts.filter((c) =>
-    doesConceptMatchTitleOrAbstract(c, haystack)
+    doesConceptMatchTitleOrAbstract(c, haystack, haystackTokens)
+  ).length;
+  const matchedSecondaryCount = secondaryConcepts.filter((c) =>
+    doesConceptMatchTitleOrAbstract(c, haystack, haystackTokens)
   ).length;
   const totalConceptsMatched = anchorConcepts.filter((c) =>
-    doesConceptMatchTitleOrAbstract(c, haystack)
+    doesConceptMatchTitleOrAbstract(c, haystack, haystackTokens)
   ).length;
 
   // Caso A: la pregunta define población + intervención/comparador
   if (populationConcepts.length > 0 && actionConcepts.length > 0) {
-    // Pertinente si cubre población y al menos una intervención/comparador (incl. respuestas parciales y sinónimos)
+    // 1. Cobertura directa de población y al menos una intervención/comparador
     if (matchedPopulationCount >= 1 && matchedActionCount >= 1) {
       return {
         keep: true,
@@ -513,11 +914,15 @@ export function evaluateOpenAlexOnlyRelevance(
       };
     }
 
-    // Pertinente si compara múltiples intervenciones consultadas incluso con población más amplia (p. ej. "lower extremity tendinopathy")
-    if (matchedActionCount >= 2) {
+    // 2. Intervención coincidente y población amplia compatible (sin aceptar patologías ajenas)
+    if (
+      matchedActionCount >= 1 &&
+      matchesBroadCompatiblePopulation(populationConcepts, haystack)
+    ) {
       return {
         keep: true,
-        reason: 'Compara múltiples intervenciones/comparadores consultados.',
+        reason:
+          'Cubre intervención consultada en una población amplia clínicamente compatible.',
         matchedPopulationCount,
         matchedActionCount,
         totalConceptsMatched,
@@ -525,12 +930,12 @@ export function evaluateOpenAlexOnlyRelevance(
       };
     }
 
-    // Salvaguarda en búsquedas con muy pocos resultados: conservar si responde a la intervención consultada
-    if (totalCandidateStudiesCount <= 4 && matchedActionCount >= 1) {
+    // 3. Población coincidente y al menos un concepto secundario específico clínicamente pertinente
+    if (matchedPopulationCount >= 1 && matchedSecondaryCount >= 1) {
       return {
         keep: true,
         reason:
-          'Búsqueda con pocos resultados y coincidencia explícita con la intervención consultada.',
+          'Cubre la población consultada junto con un concepto clínico secundario específico.',
         matchedPopulationCount,
         matchedActionCount,
         totalConceptsMatched,
@@ -543,7 +948,7 @@ export function evaluateOpenAlexOnlyRelevance(
       reason:
         matchedPopulationCount >= 1 && matchedActionCount === 0
           ? 'Estudio exclusivo de OpenAlex sobre la patología sin coincidencia en título/abstract con las intervenciones consultadas.'
-          : 'Estudio exclusivo de OpenAlex sin cobertura clínica suficiente de población e intervención.',
+          : 'Estudio exclusivo de OpenAlex sin cobertura clínica compatible de población e intervención.',
       matchedPopulationCount,
       matchedActionCount,
       totalConceptsMatched,
@@ -566,13 +971,15 @@ export function evaluateOpenAlexOnlyRelevance(
     };
   }
 
-  // Caso C: pregunta de población única o conceptos generales
-  const keep = totalConceptsMatched >= 1 || totalCandidateStudiesCount <= 3;
+  // Caso C: pregunta de población única o conceptos generales (sin bypass por tamaño de muestra)
+  const keep =
+    totalConceptsMatched >= 1 ||
+    matchesBroadCompatiblePopulation(populationConcepts, haystack);
   return {
     keep,
     reason: keep
-      ? 'Cubre al menos un concepto clínico principal o salvaguarda de pocos resultados.'
-      : 'Estudio exclusivo de OpenAlex sin coincidencia léxica con los conceptos principales.',
+      ? 'Cubre al menos un concepto clínico principal o población compatible.'
+      : 'Estudio exclusivo de OpenAlex sin coincidencia clínica con los conceptos principales.',
     matchedPopulationCount,
     matchedActionCount,
     totalConceptsMatched,
@@ -589,8 +996,7 @@ export function filterIrrelevantOpenAlexOnlyStudies(
   studies: NormalizedStudy[],
   strategy: ClinicalSearchStrategy
 ): NormalizedStudy[] {
-  const totalCount = studies.length;
   return studies.filter(
-    (study) => evaluateOpenAlexOnlyRelevance(study, strategy, totalCount).keep
+    (study) => evaluateOpenAlexOnlyRelevance(study, strategy).keep
   );
 }
