@@ -22,6 +22,7 @@ import {
   ChevronUp,
   ExternalLink,
   FileText,
+  Flag,
   LockOpen,
   Tag,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ interface StudyCardProps {
   isDimmed?: boolean;
   isFocused?: boolean;
   onOpenDetail?: (study: NormalizedStudy) => void;
+  onFlagStudy?: (study: NormalizedStudy) => void;
 }
 
 function getAvailabilityClass(status: NormalizedStudy['availabilityStatus']) {
@@ -88,6 +90,7 @@ export function StudyCard({
   isDimmed = false,
   isFocused = false,
   onOpenDetail,
+  onFlagStudy,
 }: StudyCardProps) {
   const [abstractOpen, setAbstractOpen] = useState(false);
 
@@ -331,6 +334,20 @@ export function StudyCard({
         </span>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onFlagStudy && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onFlagStudy(study)}
+              className="text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              title="Señalar artículo en el feedback de la beta"
+            >
+              <Flag className="size-3" />
+              Señalar
+            </Button>
+          )}
+
           {onOpenDetail && (
             <Button
               type="button"

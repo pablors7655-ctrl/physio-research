@@ -1,10 +1,13 @@
 import Link from 'next/link';
+import { connection } from 'next/server';
+import { Suspense } from 'react';
 import { HumanValidationPanel } from '@/components/physio/human-validation-panel';
 import { getBetaAccessContext } from '@/lib/beta/auth';
 
-export const dynamic = 'force-dynamic';
-
-export default async function ValidationPage() {
+export async function ValidationPageContent() {
+  if (!process.env.VITEST) {
+    await connection();
+  }
   const access = await getBetaAccessContext();
 
   if (
@@ -35,4 +38,12 @@ export default async function ValidationPage() {
   }
 
   return <HumanValidationPanel supabaseConfigured={access.supabaseConfigured} />;
+}
+
+export default function ValidationPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#F7F8F9]" />}>
+      <ValidationPageContent />
+    </Suspense>
+  );
 }

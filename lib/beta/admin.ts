@@ -99,6 +99,110 @@ const OPENALEX_ADMIN_SELECT =
 const FEEDBACK_ADMIN_SELECT =
   'id, internal_user_id, actor_role, search_id, target_type, study_id, pmid, doi, rating, score, category, comment, created_at, updated_at';
 
+export interface BetaCorrelatedSearchHistoryItem {
+  key: string;
+  searchId: string | null;
+  correlationId: string;
+  createdAt: string;
+  internalUserId: string;
+  actorRole: 'owner' | 'participant';
+  queryRedacted: string | null;
+  status: 'success' | 'partial_error' | 'error';
+  httpStatus: number;
+  durationMs: number;
+  sourcesSummary: RawBetaTelemetryRow['sources_summary'];
+  uniqueStudiesCount: number | null;
+  finalStudiesCount: number | null;
+  openAlexBefore: number;
+  openAlexKept: number;
+  openAlexDiscarded: number;
+  synthesisStatus: 'success' | 'error' | 'none';
+  synthesisDurationMs: number | null;
+  synthesisStudiesUsed: number | null;
+  synthesisError: string | null;
+  feedbackCount: number;
+  feedbackRatings: string[];
+}
+
+export function correlateBetaSearchHistory(
+  events: RawBetaTelemetryRow[],
+  openAlexLogs: RawOpenAlexLogRow[],
+  feedback: RawBetaFeedbackRow[]
+): BetaCorrelatedSearchHistoryItem[] {
+  const searchEvents = events.filter((e) => e.event_type === 'search');
+  const synthBySearchId = new Map<string, RawBetaTelemetryRow[]>();
+  for (const ev of events) {
+    if (ev.event_type === 'synthesis' && ev.search_id) {
+      const list = synthBySearchId.get(ev.search_id) ?? [];
+      list.push(ev);
+      synthBySearchId.set(ev.search_id, list);
+    }
+  }
+
+  const oaByKey = new Map<string, RawOpenAlexLogRow[]>();
+  for (const log of openAlexLogs) {
+    const key = log.search_id ?? log.correlation_id;
+    const list = oaByKey.get(key) ?? [];
+    list.push(log);
+    oaByKey.set(key, list);
+  }
+
+  const fbBySearchId = new Map<string, RawBetaFeedbackRow[]>();
+  for (const fb of feedback) {
+    const list = fbBySearchId.get(fb.search_id) ?? [];
+    list.push(fb);
+    fbBySearchId.set(fb.search_id, list);
+  }
+
+  return searchEvents.map((searchEv) => {
+    const key = searchEv.search_id ?? searchEv.correlation_id;
+    const synths = searchEv.search_id
+      ? (synthBySearchId.get(searchEv.search_id) ?? [])
+      : [];
+    const latestSynth = synths[0] ?? null;
+
+    const oaLogs = oaByKey.get(key) ?? [];
+    // Si hubo varias pasadas (initial + repair/merged), tomamos la última pasada efectiva para los totales netos
+    const effectiveOa =
+      oaLogs.find((l) => l.pass_stage === 'merged') ??
+      oaLogs.find((l) => l.pass_stage === 'final') ??
+      oaLogs.find((l) => l.pass_stage === 'repair') ??
+      oaLogs[0] ??
+      null;
+
+    const fbs = searchEv.search_id
+      ? (fbBySearchId.get(searchEv.search_id) ?? [])
+      : [];
+
+    return {
+      key,
+      searchId: searchEv.search_id,
+      correlationId: searchEv.correlation_id,
+      createdAt: searchEv.created_at,
+      internalUserId: searchEv.internal_user_id,
+      actorRole: searchEv.actor_role,
+      queryRedacted: searchEv.query_redacted,
+      status: searchEv.status,
+      httpStatus: searchEv.http_status,
+      durationMs: searchEv.duration_ms,
+      sourcesSummary: searchEv.sources_summary,
+      uniqueStudiesCount: searchEv.deduplicated_total,
+      finalStudiesCount: searchEv.final_studies_count,
+      openAlexBefore: effectiveOa?.exclusive_before_count ?? 0,
+      openAlexKept: effectiveOa?.exclusive_kept_count ?? 0,
+      openAlexDiscarded: effectiveOa?.exclusive_discarded_count ?? 0,
+      synthesisStatus: latestSynth ? latestSynth.status === 'success' ? 'success' : 'error' : 'none',
+      synthesisDurationMs: latestSynth?.duration_ms ?? null,
+      synthesisStudiesUsed: latestSynth?.studies_used_count ?? null,
+      synthesisError: latestSynth?.error_message ?? null,
+      feedbackCount: fbs.length,
+      feedbackRatings: fbs
+        .map((f) => f.rating)
+        .filter((r): r is string => Boolean(r)),
+    };
+  });
+}
+
 export function buildBetaSummary(
   events: RawBetaTelemetryRow[],
   openAlexLogs: RawOpenAlexLogRow[],
@@ -345,9 +449,24 @@ export async function queryBetaAdminData(
     (allFbForSummary ?? []) as RawBetaFeedbackRow[]
   );
 
+  const searchHistory = correlateBetaSearchHistory(
+    (allEventsForSummary ?? []) as RawBetaTelemetryRow[],
+    (allOaForSummary ?? []) as RawOpenAlexLogRow[],
+    (allFbForSummary ?? []) as RawBetaFeedbackRow[]
+  ).filter((item) => {
+    if (filters.actorRole && item.actorRole !== filters.actorRole) return false;
+    if (filters.status && item.status !== filters.status) return false;
+    if (filters.searchId && item.searchId !== filters.searchId) return false;
+    return true;
+  });
+
   return {
     ok: true as const,
     summary,
+    searchHistory: searchHistory.slice(
+      filters.offset,
+      filters.offset + filters.limit
+    ),
     events,
     openAlexLogs,
     feedback,

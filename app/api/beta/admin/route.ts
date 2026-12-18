@@ -46,6 +46,7 @@ export async function GET(request: NextRequest) {
   return Response.json({
     filters: parsed.data,
     summary: result.summary,
+    searchHistory: result.searchHistory,
     events: result.events,
     openAlexLogs: result.openAlexLogs,
     feedback: result.feedback,

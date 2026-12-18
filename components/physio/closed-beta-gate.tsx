@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
+import { BetaPrivacyNotice } from '@/components/physio/beta-privacy-notice';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -119,6 +120,10 @@ export function ClosedBetaGate({
               Acceso privado por invitación (48 horas)
             </p>
           </div>
+        </div>
+
+        <div className="mt-4">
+          <BetaPrivacyNotice compact />
         </div>
 
         {!supabaseConfigured ? (

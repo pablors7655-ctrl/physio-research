@@ -13,6 +13,8 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { AuthSheet } from '@/components/physio/auth-sheet';
+import { BetaFeedbackBar } from '@/components/physio/beta-feedback-bar';
+import { BetaPrivacyNotice } from '@/components/physio/beta-privacy-notice';
 import { ClinicalSynthesisPanel } from '@/components/physio/clinical-synthesis-panel';
 import { ExportSessionBar } from '@/components/physio/export-session-bar';
 import { HistorySidebar } from '@/components/physio/history-sidebar';
@@ -48,6 +50,7 @@ import {
   Microscope,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   UserCheck,
 } from 'lucide-react';
@@ -55,6 +58,7 @@ import {
 interface PhysioSearchWorkbenchProps {
   supabaseConfigured: boolean;
   canAccessValidation?: boolean;
+  canAccessBetaAdmin?: boolean;
 }
 
 const EXAMPLE_QUERIES = [
@@ -74,6 +78,7 @@ const INITIAL_FILTERS: SearchFilters = {
 export function PhysioSearchWorkbench({
   supabaseConfigured,
   canAccessValidation = true,
+  canAccessBetaAdmin = false,
 }: PhysioSearchWorkbenchProps) {
   const [question, setQuestion] = useState('');
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS);
@@ -111,6 +116,8 @@ export function PhysioSearchWorkbench({
     null
   );
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
+  const [flaggedStudyForFeedback, setFlaggedStudyForFeedback] =
+    useState<NormalizedStudy | null>(null);
 
   const loadHistory = useCallback(async () => {
     if (!supabaseConfigured) return;
@@ -199,6 +206,7 @@ export function PhysioSearchWorkbench({
     setFullTextByStudyId({});
     setActiveSessionId(null);
     setPersistenceMessage(null);
+    setFlaggedStudyForFeedback(null);
 
     try {
       const response = await fetch('/api/search', {
@@ -484,6 +492,19 @@ export function PhysioSearchWorkbench({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canAccessBetaAdmin && (
+              <Button
+                nativeButton={false}
+                variant="ghost"
+                size="sm"
+                className="text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                render={<Link href="/beta-admin" />}
+              >
+                <ShieldCheck className="size-3.5 text-[#0F5E59]" />
+                Beta Admin
+              </Button>
+            )}
+
             {canAccessValidation && (
               <Button
                 nativeButton={false}
@@ -636,6 +657,8 @@ export function PhysioSearchWorkbench({
             onChange={handleFiltersChange}
             disabled={loading}
           />
+
+          <BetaPrivacyNotice compact />
         </section>
 
         {/* Mensaje de error de búsqueda */}
@@ -831,6 +854,22 @@ export function PhysioSearchWorkbench({
               </div>
             )}
 
+            {/* Feedback opcional y discreto tras la búsqueda (sin interrumpir) */}
+            {result && !loading && result.searchId && (
+              <div id="beta-feedback-section">
+                <BetaFeedbackBar
+                  key={result.searchId}
+                  searchId={result.searchId}
+                  studies={result.studies}
+                  supabaseConfigured={supabaseConfigured}
+                  isAuthenticated={Boolean(userEmail)}
+                  flaggedStudy={flaggedStudyForFeedback}
+                  onClearFlaggedStudy={() => setFlaggedStudyForFeedback(null)}
+                  onRequireAuth={() => setAuthOpen(true)}
+                />
+              </div>
+            )}
+
             {/* Error al generar síntesis */}
             {synthesisError && (
               <div
@@ -975,6 +1014,19 @@ export function PhysioSearchWorkbench({
                     }
                     isFocused={focusedStudyId === study.id}
                     onOpenDetail={handleOpenDetail}
+                    onFlagStudy={
+                      result.searchId
+                        ? (s) => {
+                            setFlaggedStudyForFeedback(s);
+                            document
+                              .getElementById('beta-feedback-section')
+                              ?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'center',
+                              });
+                          }
+                        : undefined
+                    }
                   />
                 );
               })}
