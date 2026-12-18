@@ -509,20 +509,20 @@ export function HumanValidationPanel({
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
-      <header className="border-b border-slate-200/80 bg-white">
+      <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs">
               <ClipboardCheck className="size-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-semibold tracking-tight text-slate-900">
                   Validación Clínica Humana
                 </h1>
                 <Badge
                   variant="outline"
-                  className="border-amber-300 bg-amber-50 text-amber-900 text-[11px]"
+                  className="h-auto max-w-full whitespace-normal border-amber-300 bg-amber-50 text-left text-amber-900 text-[11px] leading-tight"
                 >
                   Revisión metodológica y clínica · {benchmarkVersion}
                 </Badge>

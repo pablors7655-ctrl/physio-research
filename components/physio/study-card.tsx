@@ -263,7 +263,7 @@ export function StudyCard({
         {study.hasAbstract ? (
           <div onClick={(e) => e.stopPropagation()}>
             <Collapsible open={abstractOpen} onOpenChange={setAbstractOpen}>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <CollapsibleTrigger
                   render={
                     <Button
@@ -294,7 +294,7 @@ export function StudyCard({
                 )}
               </div>
 
-              <CollapsibleContent className="mt-2 rounded-md border border-slate-200 bg-slate-50/70 p-3.5 text-[13px] leading-[1.65] text-slate-700">
+              <CollapsibleContent className="mt-2 rounded-md border border-slate-200 bg-slate-50/70 p-3.5 text-[13px] leading-[1.65] text-slate-700 [overflow-wrap:anywhere]">
                 {study.abstractSections.length > 0 ? (
                   <div className="flex flex-col gap-2">
                     {study.abstractSections.map((sec, idx) => (
