@@ -1,3 +1,4 @@
+import { requireBetaApiAccess } from '@/lib/beta/auth';
 import {
   buildSessionTitle,
   mapSessionSummary,
@@ -10,6 +11,9 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
 
 export async function GET() {
+  const betaGuard = await requireBetaApiAccess({ requireAuth: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       {
@@ -65,6 +69,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const betaGuard = await requireBetaApiAccess({ requireAuth: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       {

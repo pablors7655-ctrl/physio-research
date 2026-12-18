@@ -1,3 +1,8 @@
+import {
+  observeOpenAlexOnlyFilter,
+  type OpenAlexFilterObservation,
+  type OpenAlexPassStage,
+} from '@/lib/beta/telemetry';
 import { normalizeStudies } from '@/lib/retrieval';
 import { deduplicateRecords } from '@/lib/search/deduplicate';
 import { searchEuropePmc } from '@/lib/search/europe-pmc';
@@ -192,7 +197,11 @@ async function fetchSourcesInParallel(
 function finalizeStudies(
   rawRecords: RawRetrievedRecord[],
   filters: SearchFilters,
-  strategy: ClinicalSearchStrategy
+  strategy: ClinicalSearchStrategy,
+  observer?: {
+    passStage: OpenAlexPassStage;
+    onObserved: (observation: OpenAlexFilterObservation) => void;
+  }
 ) {
   const { records: mergedRecords, audit: deduplicationAudit } =
     deduplicateRecords(rawRecords);
@@ -201,6 +210,12 @@ function finalizeStudies(
   if (filters.openAccessOnly) {
     studies = studies.filter(
       (s) => s.openAccess.isOpenAccess || s.openAccess.pmcOpenAccess
+    );
+  }
+
+  if (observer) {
+    observer.onObserved(
+      observeOpenAlexOnlyFilter(studies, strategy, observer.passStage)
     );
   }
 
@@ -221,7 +236,10 @@ export async function executeClinicalSearch(
   question: string,
   filters: SearchFilters,
   maxPerSource = 15,
-  options?: { signal?: AbortSignal }
+  options?: {
+    signal?: AbortSignal;
+    onOpenAlexFilterObserved?: (observation: OpenAlexFilterObservation) => void;
+  }
 ): Promise<SearchResponsePayload> {
   const strategy = await prepareClinicalSearchStrategy(question, filters);
   const executedAt = new Date().toISOString();
@@ -249,7 +267,13 @@ export async function executeClinicalSearch(
   let { studies, deduplicationAudit } = finalizeStudies(
     rawRecords,
     filters,
-    strategy
+    strategy,
+    options?.onOpenAlexFilterObserved
+      ? {
+          passStage: 'initial',
+          onObserved: options.onOpenAlexFilterObserved,
+        }
+      : undefined
   );
 
   // Paso 9: Evaluación de suficiencia y pertinencia post-recuperación
@@ -313,7 +337,13 @@ export async function executeClinicalSearch(
       const repairedFinalized = finalizeStudies(
         repairedFetch.rawRecords,
         filters,
-        strategy
+        strategy,
+        options?.onOpenAlexFilterObserved
+          ? {
+              passStage: 'repair',
+              onObserved: options.onOpenAlexFilterObserved,
+            }
+          : undefined
       );
       const repairedAssessment = assessRetrievalQuality(
         repairedFinalized.studies,
@@ -339,7 +369,17 @@ export async function executeClinicalSearch(
 
         if (shouldMergeInitial) {
           rawRecords = [...initialFetch.rawRecords, ...repairedFetch.rawRecords];
-          const merged = finalizeStudies(rawRecords, filters, strategy);
+          const merged = finalizeStudies(
+            rawRecords,
+            filters,
+            strategy,
+            options?.onOpenAlexFilterObserved
+              ? {
+                  passStage: 'merged',
+                  onObserved: options.onOpenAlexFilterObserved,
+                }
+              : undefined
+          );
           studies = merged.studies;
           deduplicationAudit = merged.deduplicationAudit;
         } else {

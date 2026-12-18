@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { PHASE5_BENCHMARK_QUESTIONS } from '@/lib/validation/benchmark-questions';
@@ -121,6 +122,9 @@ async function loadLatestValidationCases(): Promise<{
 }
 
 export async function GET() {
+  const betaGuard = await requireBetaApiAccess({ requireValidationAccess: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       {

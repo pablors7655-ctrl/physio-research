@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { recordSynthesisTelemetrySafe } from '@/lib/beta/telemetry';
 import { enrichTopStudiesWithOpenAccessFullText } from '@/lib/retrieval/full-text';
 import {
   attachFullTextToServerSearchAsync,
@@ -23,7 +26,13 @@ const SynthesizeRequestSchema = z
   .strict();
 
 export async function POST(request: Request) {
-  const authenticatedUserId = await getOptionalAuthenticatedUserId();
+  const startedAt = Date.now();
+  const correlationId = randomUUID();
+  const betaGuard = await requireBetaApiAccess();
+  if (!betaGuard.ok) return betaGuard.response;
+
+  const authenticatedUserId =
+    betaGuard.context.userId ?? (await getOptionalAuthenticatedUserId());
 
   if (
     process.env.REQUIRE_AUTH_FOR_SYNTHESIS === 'true' &&
@@ -86,6 +95,16 @@ export async function POST(request: Request) {
     authenticatedUserId
   );
   if (access.status === 'forbidden') {
+    await recordSynthesisTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId: parsed.data.searchId,
+      status: 'error',
+      httpStatus: 403,
+      durationMs: Date.now() - startedAt,
+      errorCode: 'SEARCH_SESSION_FORBIDDEN',
+      errorMessage: 'Intento de sintetizar una búsqueda perteneciente a otro usuario.',
+    });
     return Response.json(
       {
         error: 'No tienes permiso para sintetizar una búsqueda perteneciente a otro usuario.',
@@ -95,6 +114,16 @@ export async function POST(request: Request) {
     );
   }
   if (access.status === 'not_found') {
+    await recordSynthesisTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId: parsed.data.searchId,
+      status: 'error',
+      httpStatus: 404,
+      durationMs: Date.now() - startedAt,
+      errorCode: 'SEARCH_SESSION_NOT_FOUND',
+      errorMessage: 'Sesión de búsqueda no encontrada o expirada.',
+    });
     return Response.json(
       {
         error:
@@ -113,6 +142,16 @@ export async function POST(request: Request) {
     const requestedSet = new Set(parsed.data.studyIds);
     const matched = serverStudies.filter((s) => requestedSet.has(s.id));
     if (matched.length !== requestedSet.size) {
+      await recordSynthesisTelemetrySafe({
+        access: betaGuard.context,
+        correlationId,
+        searchId: parsed.data.searchId,
+        status: 'error',
+        httpStatus: 400,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'INVALID_STUDY_IDS',
+        errorMessage: 'Identificadores de estudio ajenos a la búsqueda del servidor.',
+      });
       return Response.json(
         {
           error:
@@ -125,19 +164,20 @@ export async function POST(request: Request) {
     selectedStudies = matched;
   }
 
+  let fullTextAudit: {
+    attempted: number;
+    succeededOpen: number;
+    partial: number;
+    notAccessible: number;
+    failed: number;
+    provenanceByStudyId: Record<string, unknown>;
+  } | null = null;
+
   try {
     const apiKey =
       process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY;
     let studiesForSynthesis = selectedStudies;
     let fullTextForSynthesis = serverRecord.fullTextByStudyId;
-    let fullTextAudit: {
-      attempted: number;
-      succeededOpen: number;
-      partial: number;
-      notAccessible: number;
-      failed: number;
-      provenanceByStudyId: Record<string, unknown>;
-    } | null = null;
 
     if (apiKey && apiKey.trim()) {
       const enrichment = await enrichTopStudiesWithOpenAccessFullText(
@@ -183,12 +223,42 @@ export async function POST(request: Request) {
       synthesis,
       authenticatedUserId
     );
-    return Response.json({
-      ...synthesis,
-      ...(fullTextAudit ? { fullTextAudit } : {}),
+
+    await recordSynthesisTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId: parsed.data.searchId,
+      status: 'success',
+      httpStatus: 200,
+      durationMs: Date.now() - startedAt,
+      studiesSelectedCount: selectedStudies.length,
+      fullTextAudit,
+      synthesis,
     });
+
+    return Response.json(
+      {
+        ...synthesis,
+        ...(fullTextAudit ? { fullTextAudit } : {}),
+      },
+      {
+        headers: { 'x-correlation-id': correlationId },
+      }
+    );
   } catch (err) {
     if (err instanceof SynthesisConfigError) {
+      await recordSynthesisTelemetrySafe({
+        access: betaGuard.context,
+        correlationId,
+        searchId: parsed.data.searchId,
+        status: 'error',
+        httpStatus: 503,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'MISSING_GEMINI_API_KEY',
+        errorMessage: err,
+        studiesSelectedCount: selectedStudies.length,
+        fullTextAudit,
+      });
       return Response.json(
         {
           error: err.message,
@@ -198,6 +268,18 @@ export async function POST(request: Request) {
       );
     }
     if (err instanceof InsufficientEvidenceError) {
+      await recordSynthesisTelemetrySafe({
+        access: betaGuard.context,
+        correlationId,
+        searchId: parsed.data.searchId,
+        status: 'error',
+        httpStatus: 422,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'INSUFFICIENT_EVIDENCE',
+        errorMessage: err,
+        studiesSelectedCount: selectedStudies.length,
+        fullTextAudit,
+      });
       return Response.json(
         {
           error: err.message,
@@ -211,6 +293,20 @@ export async function POST(request: Request) {
       err instanceof Error
         ? err.message
         : 'Error inesperado al generar la síntesis clínica con Gemini.';
+
+    await recordSynthesisTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId: parsed.data.searchId,
+      status: 'error',
+      httpStatus: 502,
+      durationMs: Date.now() - startedAt,
+      errorCode: 'SYNTHESIS_FAILED',
+      errorMessage: err,
+      studiesSelectedCount: selectedStudies.length,
+      fullTextAudit,
+    });
+
     return Response.json({ error: message }, { status: 502 });
   }
 }

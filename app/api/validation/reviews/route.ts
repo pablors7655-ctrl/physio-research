@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
@@ -57,6 +58,9 @@ function mapReviewRow(row: RawReviewRow): PersistedHumanReview {
 }
 
 export async function GET(request: NextRequest) {
+  const betaGuard = await requireBetaApiAccess({ requireValidationAccess: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       {
@@ -119,6 +123,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: Request) {
+  const betaGuard = await requireBetaApiAccess({ requireValidationAccess: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       {

@@ -108,11 +108,12 @@ export function saveServerSearchSession(
   payload: SearchResponsePayload,
   initialFullText: Record<string, FullTextSection[]> = {},
   initialSynthesis: SynthesisResponsePayload | null = null,
-  ownerUserId: string | null = null
+  ownerUserId: string | null = null,
+  preferredSearchId?: string
 ): string {
   const now = Date.now();
   pruneExpired(now);
-  const searchId = randomUUID();
+  const searchId = preferredSearchId ?? randomUUID();
   const record = buildSanitizedRecord(
     searchId,
     payload,
@@ -225,7 +226,8 @@ export async function saveServerSearchSessionAsync(
   payload: SearchResponsePayload,
   initialFullText: Record<string, FullTextSection[]> = {},
   initialSynthesis: SynthesisResponsePayload | null = null,
-  ownerUserId?: string | null
+  ownerUserId?: string | null,
+  preferredSearchId?: string
 ): Promise<string> {
   const db = await getDbStoreClient();
   const resolvedOwner =
@@ -235,7 +237,8 @@ export async function saveServerSearchSessionAsync(
     payload,
     initialFullText,
     initialSynthesis,
-    resolvedOwner
+    resolvedOwner,
+    preferredSearchId
   );
   const record = store.get(searchId);
   if (!record) return searchId;

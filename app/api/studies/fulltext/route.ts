@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
 import { fetchVerifiedEuropePmcFullText } from '@/lib/retrieval/full-text';
 import {
   attachFullTextToServerSearchAsync,
@@ -15,7 +16,11 @@ const FullTextRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const authenticatedUserId = await getOptionalAuthenticatedUserId();
+  const betaGuard = await requireBetaApiAccess();
+  if (!betaGuard.ok) return betaGuard.response;
+
+  const authenticatedUserId =
+    betaGuard.context.userId ?? (await getOptionalAuthenticatedUserId());
   const clientIp = getClientIp(request);
   const rateKey = authenticatedUserId
     ? `fulltext:user:${authenticatedUserId}`

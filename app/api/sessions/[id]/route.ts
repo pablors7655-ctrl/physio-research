@@ -1,5 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
 import {
   buildSessionTitle,
   rehydrateSessionDetail,
@@ -22,6 +23,9 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const betaGuard = await requireBetaApiAccess({ requireAuth: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       { error: 'Supabase no está configurado.' },
@@ -112,6 +116,9 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const betaGuard = await requireBetaApiAccess({ requireAuth: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       { error: 'Supabase no está configurado.' },
@@ -301,6 +308,9 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const betaGuard = await requireBetaApiAccess({ requireAuth: true });
+  if (!betaGuard.ok) return betaGuard.response;
+
   if (!isSupabaseConfigured()) {
     return Response.json(
       { error: 'Supabase no está configurado.' },

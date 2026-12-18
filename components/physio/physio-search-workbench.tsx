@@ -54,6 +54,7 @@ import {
 
 interface PhysioSearchWorkbenchProps {
   supabaseConfigured: boolean;
+  canAccessValidation?: boolean;
 }
 
 const EXAMPLE_QUERIES = [
@@ -72,6 +73,7 @@ const INITIAL_FILTERS: SearchFilters = {
 
 export function PhysioSearchWorkbench({
   supabaseConfigured,
+  canAccessValidation = true,
 }: PhysioSearchWorkbenchProps) {
   const [question, setQuestion] = useState('');
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS);
@@ -482,16 +484,18 @@ export function PhysioSearchWorkbench({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              nativeButton={false}
-              variant="ghost"
-              size="sm"
-              className="text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              render={<Link href="/validation" />}
-            >
-              <ClipboardCheck className="size-3.5 text-[#0F5E59]" />
-              Validación
-            </Button>
+            {canAccessValidation && (
+              <Button
+                nativeButton={false}
+                variant="ghost"
+                size="sm"
+                className="text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                render={<Link href="/validation" />}
+              >
+                <ClipboardCheck className="size-3.5 text-[#0F5E59]" />
+                Validación
+              </Button>
+            )}
 
             {/* Historial móvil / tablet */}
             <div className="xl:hidden">

@@ -1,4 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { requireBetaApiAccess } from '@/lib/beta/auth';
+import {
+  recordSearchTelemetrySafe,
+  type OpenAlexFilterObservation,
+} from '@/lib/beta/telemetry';
 import { executeClinicalSearch } from '@/lib/search';
 import { saveServerSearchSessionAsync } from '@/lib/search/session-store';
 import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
@@ -26,7 +32,13 @@ const SearchRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const authenticatedUserId = await getOptionalAuthenticatedUserId();
+  const startedAt = Date.now();
+  const correlationId = randomUUID();
+  const betaGuard = await requireBetaApiAccess();
+  if (!betaGuard.ok) return betaGuard.response;
+
+  const authenticatedUserId =
+    betaGuard.context.userId ?? (await getOptionalAuthenticatedUserId());
   const clientIp = getClientIp(request);
   const rateKey = authenticatedUserId
     ? `search:user:${authenticatedUserId}`
@@ -82,31 +94,97 @@ export async function POST(request: Request) {
     );
   }
 
-  const payload = await executeClinicalSearch(question, filters);
+  const openAlexObservations: OpenAlexFilterObservation[] = [];
 
-  const allSourcesFailed = payload.audit.sources.every(
-    (s) => s.status === 'error'
-  );
+  try {
+    const payload = await executeClinicalSearch(question, filters, 15, {
+      onOpenAlexFilterObserved: (obs) => {
+        openAlexObservations.push(obs);
+      },
+    });
 
-  if (allSourcesFailed) {
-    return Response.json(
-      {
-        error:
+    const allSourcesFailed = payload.audit.sources.every(
+      (s) => s.status === 'error'
+    );
+
+    if (allSourcesFailed) {
+      await recordSearchTelemetrySafe({
+        access: betaGuard.context,
+        correlationId,
+        searchId: null,
+        question,
+        filters,
+        status: 'error',
+        httpStatus: 502,
+        durationMs: Date.now() - startedAt,
+        errorCode: 'ALL_SOURCES_FAILED',
+        errorMessage:
           'No se pudo conectar con PubMed, Europe PMC ni OpenAlex en este momento.',
         payload,
-      },
-      { status: 502 }
-    );
-  }
+        openAlexObservations,
+      });
 
-  const searchId = await saveServerSearchSessionAsync(
-    payload,
-    {},
-    null,
-    authenticatedUserId
-  );
-  return Response.json({
-    ...payload,
-    searchId,
-  });
+      return Response.json(
+        {
+          error:
+            'No se pudo conectar con PubMed, Europe PMC ni OpenAlex en este momento.',
+          payload,
+        },
+        {
+          status: 502,
+          headers: { 'x-correlation-id': correlationId },
+        }
+      );
+    }
+
+    const searchId = await saveServerSearchSessionAsync(
+      payload,
+      {},
+      null,
+      authenticatedUserId,
+      correlationId
+    );
+
+    const hasPartialSourceError = payload.audit.sources.some(
+      (s) => s.status === 'error'
+    );
+
+    await recordSearchTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId,
+      question,
+      filters,
+      status: hasPartialSourceError ? 'partial_error' : 'success',
+      httpStatus: 200,
+      durationMs: Date.now() - startedAt,
+      payload,
+      openAlexObservations,
+    });
+
+    return Response.json(
+      {
+        ...payload,
+        searchId,
+      },
+      {
+        headers: { 'x-correlation-id': correlationId },
+      }
+    );
+  } catch (err) {
+    await recordSearchTelemetrySafe({
+      access: betaGuard.context,
+      correlationId,
+      searchId: null,
+      question,
+      filters,
+      status: 'error',
+      httpStatus: 500,
+      durationMs: Date.now() - startedAt,
+      errorCode: 'SEARCH_UNEXPECTED_ERROR',
+      errorMessage: err,
+      openAlexObservations,
+    });
+    throw err;
+  }
 }
