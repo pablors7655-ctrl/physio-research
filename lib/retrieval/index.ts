@@ -111,8 +111,10 @@ export {
   verifyJatsDocumentIdentity,
 } from '@/lib/retrieval/full-text';
 export {
+  clearEuropePmcCircuitBreakerForTest,
   clearFullTextCacheForTest,
   getCachedFullTextByPmcid,
+  getEuropePmcCircuitStatus,
   getFullTextCacheStats,
 } from '@/lib/retrieval/full-text-cache';
 

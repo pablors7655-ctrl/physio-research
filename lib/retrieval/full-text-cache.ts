@@ -37,7 +37,87 @@ const RESOLUTION_TTL_MS = 2 * 60 * 60 * 1000;
 const globalForFullTextCache = globalThis as typeof globalThis & {
   __physioFullTextPmcCache?: Map<string, CachedPmcidDocument>;
   __physioFullTextResolutionCache?: Map<string, CachedIdResolution>;
+  __physioEuropePmcCircuit?: {
+    state: 'closed' | 'open' | 'half_open';
+    consecutiveFailures: number;
+    openedUntil: number;
+    lastFailureReason?: string;
+    totalBypasses: number;
+  };
 };
+
+const europePmcCircuit =
+  globalForFullTextCache.__physioEuropePmcCircuit ??
+  (globalForFullTextCache.__physioEuropePmcCircuit = {
+    state: 'closed',
+    consecutiveFailures: 0,
+    openedUntil: 0,
+    totalBypasses: 0,
+  });
+
+const CIRCUIT_FAILURE_THRESHOLD = 2;
+const CIRCUIT_COOLDOWN_MS = 120_000; // 2 minutos
+
+export function getEuropePmcCircuitStatus(now = Date.now()) {
+  if (europePmcCircuit.state === 'open' && now >= europePmcCircuit.openedUntil) {
+    europePmcCircuit.state = 'half_open';
+  }
+  return {
+    state: europePmcCircuit.state,
+    consecutiveFailures: europePmcCircuit.consecutiveFailures,
+    openedUntil: europePmcCircuit.openedUntil,
+    remainingCooldownMs:
+      europePmcCircuit.state === 'open'
+        ? Math.max(0, europePmcCircuit.openedUntil - now)
+        : 0,
+    lastFailureReason: europePmcCircuit.lastFailureReason,
+    totalBypasses: europePmcCircuit.totalBypasses,
+  };
+}
+
+export function shouldBypassEuropePmcXml(now = Date.now()): boolean {
+  const status = getEuropePmcCircuitStatus(now);
+  if (status.state === 'open') {
+    europePmcCircuit.totalBypasses += 1;
+    return true;
+  }
+  return false;
+}
+
+export function recordEuropePmcXmlSuccess(): void {
+  europePmcCircuit.state = 'closed';
+  europePmcCircuit.consecutiveFailures = 0;
+  europePmcCircuit.openedUntil = 0;
+  europePmcCircuit.lastFailureReason = undefined;
+}
+
+export function recordEuropePmcXmlFailure(
+  reason: string,
+  now = Date.now()
+): { openedNow: boolean; state: 'closed' | 'open' | 'half_open' } {
+  europePmcCircuit.consecutiveFailures += 1;
+  europePmcCircuit.lastFailureReason = reason;
+
+  if (
+    europePmcCircuit.state === 'half_open' ||
+    europePmcCircuit.consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD
+  ) {
+    const wasOpen = europePmcCircuit.state === 'open';
+    europePmcCircuit.state = 'open';
+    europePmcCircuit.openedUntil = now + CIRCUIT_COOLDOWN_MS;
+    return { openedNow: !wasOpen, state: 'open' };
+  }
+
+  return { openedNow: false, state: europePmcCircuit.state };
+}
+
+export function clearEuropePmcCircuitBreakerForTest(): void {
+  europePmcCircuit.state = 'closed';
+  europePmcCircuit.consecutiveFailures = 0;
+  europePmcCircuit.openedUntil = 0;
+  europePmcCircuit.lastFailureReason = undefined;
+  europePmcCircuit.totalBypasses = 0;
+}
 
 const pmcCache =
   globalForFullTextCache.__physioFullTextPmcCache ??
@@ -199,4 +279,5 @@ export function getFullTextCacheStats() {
 export function clearFullTextCacheForTest() {
   pmcCache.clear();
   resolutionCache.clear();
+  clearEuropePmcCircuitBreakerForTest();
 }

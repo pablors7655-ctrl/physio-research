@@ -264,8 +264,31 @@ export interface FullTextFetchAttemptLog {
     | 'timeout'
     | 'network_error'
     | 'identity_mismatch'
-    | 'empty_xml';
+    | 'empty_xml'
+    | 'circuit_open'
+    | 'budget_exceeded';
   detail?: string;
+}
+
+export interface FullTextDecisionLog {
+  timestamp: string;
+  studyId?: string;
+  pmcid?: string | null;
+  action:
+    | 'cache_hit'
+    | 'inflight_dedup'
+    | 'europe_pmc_primary'
+    | 'europe_pmc_failed_fallback'
+    | 'circuit_breaker_opened'
+    | 'circuit_breaker_bypass'
+    | 'ncbi_fallback'
+    | 'skipped_no_oa_signal'
+    | 'skipped_budget_exceeded'
+    | 'not_accessible'
+    | 'failed';
+  provider?: 'europe_pmc_search' | 'europe_pmc_xml' | 'ncbi_pmc_efetch' | 'cache';
+  durationMs?: number;
+  reason: string;
 }
 
 export interface FullTextProvenance {

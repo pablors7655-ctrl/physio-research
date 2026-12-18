@@ -145,9 +145,10 @@ export async function POST(request: Request) {
         serverRecord.fullTextByStudyId,
         {
           maxStudiesToFetch: 5,
-          concurrency: 2,
-          timeoutMs: 10000,
+          concurrency: 3,
+          timeoutMs: 4500,
           maxRetries: 1,
+          maxTotalBudgetMs: 10000,
         }
       );
 
