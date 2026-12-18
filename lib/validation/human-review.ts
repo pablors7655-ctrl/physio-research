@@ -442,13 +442,16 @@ export function formatHumanReviewsAsJson(
   persistedReviews: PersistedHumanReview[],
   progress: ValidationProgressSummary
 ): string {
+  const savedReviews = persistedReviews.filter(
+    (rev) => Boolean(rev.id && rev.updatedAt)
+  );
   const payload = {
     exportedAt: new Date().toISOString(),
     disclaimer:
       'Evaluación clínica humana persistida en Supabase. No constituye autocertificación automática de IA.',
     progress,
-    reviewsCount: persistedReviews.length,
-    reviews: [...persistedReviews]
+    reviewsCount: savedReviews.length,
+    reviews: [...savedReviews]
       .sort((a, b) => a.caseId.localeCompare(b.caseId))
       .map((rev) => ({
         caseId: rev.caseId,
@@ -490,6 +493,9 @@ export function formatHumanReviewsAsMarkdown(
   persistedReviews: PersistedHumanReview[],
   progress: ValidationProgressSummary
 ): string {
+  const savedReviews = persistedReviews.filter(
+    (rev) => Boolean(rev.id && rev.updatedAt)
+  );
   const lines: string[] = [];
   lines.push('# Informe de Validación Clínica Humana — PhysioResearch');
   lines.push('');
@@ -505,7 +511,7 @@ export function formatHumanReviewsAsMarkdown(
   lines.push(`- **Casos con errores críticos:** ${progress.casesWithCriticalErrors}`);
   lines.push('');
 
-  if (persistedReviews.length === 0) {
+  if (savedReviews.length === 0) {
     lines.push('No existen revisiones humanas guardadas todavía.');
     return lines.join('\n');
   }
@@ -513,13 +519,13 @@ export function formatHumanReviewsAsMarkdown(
   lines.push('## Revisiones clínicas guardadas');
   lines.push('');
 
-  for (const rev of [...persistedReviews].sort((a, b) =>
+  for (const rev of [...savedReviews].sort((a, b) =>
     a.caseId.localeCompare(b.caseId)
   )) {
     const workflow = normalizeWorkflowReviewState(rev.reviewStatus);
     lines.push(`### ${rev.caseId} — ${rev.originalQuestion}`);
     lines.push(
-      `- **Estado:** ${workflow} (${rev.reviewStatus}) | **Fecha:** ${rev.updatedAt} | **Revisor:** ${buildReviewerExportRef(rev.reviewerId)}`
+      `- **Benchmark:** ${rev.benchmarkVersion} | **Estado:** ${workflow} (${rev.reviewStatus}) | **Fecha:** ${rev.updatedAt} | **Revisor:** ${buildReviewerExportRef(rev.reviewerId)}`
     );
     lines.push('');
     lines.push('#### Rúbrica clínica (escala 0–2)');

@@ -1,5 +1,9 @@
-import type { SynthesisResponsePayload } from '@/lib/synthesis/schema';
 import type {
+  SynthesisGuardrailAudit,
+  SynthesisResponsePayload,
+} from '@/lib/synthesis/schema';
+import type {
+  FullTextProvenance,
   NormalizedStudy,
   SearchResponsePayload,
   StudyDesignCategory,
@@ -91,6 +95,36 @@ export interface ValidationCaseReport {
   detectedLimitations: string[];
   automatedChecks: AutomatedValidationChecks;
   humanClinicalReview: HumanReviewCriterion[];
+  phase61Metrics?: {
+    fullText?: {
+      pmcidCandidatesDetectedCount?: number;
+      openAccessDetectedCount?: number;
+      attemptedCount?: number;
+      candidatesWithPmcidAttemptedCount?: number;
+      skippedWithoutOaSignalCount?: number;
+      recoveredEuropePmcCount?: number;
+      recoveredNcbiFallbackCount?: number;
+      succeededOpenCount?: number;
+      partialCount?: number;
+      notAccessibleCount?: number;
+      failedCount?: number;
+      cacheHitsCount?: number;
+      integratedInSynthesisCount?: number;
+      abstractOnlyInSynthesisCount?: number;
+      isAbstractOnlySynthesis?: boolean;
+      provenanceByStudyId?: Record<string, FullTextProvenance>;
+    };
+    synthesis?: {
+      succeeded?: boolean;
+      error?: string | null;
+      modelUsed?: string | null;
+      claimsTotal?: number;
+      claimsWithValidReferences?: number;
+      indirectEvidenceClaims?: number;
+      insufficientEvidenceClaims?: number;
+      guardrailAudit?: SynthesisGuardrailAudit | null;
+    };
+  };
 }
 
 const HIGH_HIERARCHY_DESIGNS = new Set<StudyDesignCategory>([

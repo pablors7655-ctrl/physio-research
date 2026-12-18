@@ -6,18 +6,25 @@ import { PHASE5_BENCHMARK_QUESTIONS } from '@/lib/validation/benchmark-questions
 import type { ValidationCaseReport } from '@/lib/validation/evaluator';
 
 async function readValidationReportFile(
-  filename: 'phase6-validation-report.json' | 'phase5-validation-report.json'
+  filename:
+    | 'phase6_1-validation-report.json'
+    | 'phase6-validation-report.json'
+    | 'phase5-validation-report.json'
 ): Promise<ValidationCaseReport[] | null> {
   try {
     const filePath = path.join(process.cwd(), 'validation', filename);
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw) as
       | ValidationCaseReport[]
-      | { cases?: ValidationCaseReport[]; phase6Cases?: ValidationCaseReport[] };
+      | {
+          cases?: ValidationCaseReport[];
+          phase6Cases?: ValidationCaseReport[];
+          phase61Cases?: ValidationCaseReport[];
+        };
 
     const cases = Array.isArray(parsed)
       ? parsed
-      : (parsed.phase6Cases ?? parsed.cases ?? []);
+      : (parsed.phase61Cases ?? parsed.phase6Cases ?? parsed.cases ?? []);
 
     return Array.isArray(cases) && cases.length > 0 ? cases : null;
   } catch {
@@ -30,6 +37,17 @@ async function loadLatestValidationCases(): Promise<{
   sourceFile: string | null;
   cases: ValidationCaseReport[];
 }> {
+  const phase61Cases = await readValidationReportFile(
+    'phase6_1-validation-report.json'
+  );
+  if (phase61Cases) {
+    return {
+      benchmarkVersion: 'phase6_1',
+      sourceFile: 'phase6_1-validation-report.json',
+      cases: phase61Cases,
+    };
+  }
+
   const phase6Cases = await readValidationReportFile('phase6-validation-report.json');
   if (phase6Cases) {
     return {

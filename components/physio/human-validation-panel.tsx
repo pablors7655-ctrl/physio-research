@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { FullTextProvenance } from '@/lib/types';
 import type { ValidationCaseReport } from '@/lib/validation/evaluator';
 import {
   buildDefaultRubricDimensions,
@@ -129,13 +130,48 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
+function getOaProvenanceBadge(prov?: FullTextProvenance): {
+  label: string;
+  className: string;
+} | null {
+  if (!prov) return null;
+  const sourceLabel =
+    prov.source === 'ncbi_pmc'
+      ? 'NCBI PMC'
+      : prov.source === 'europe_pmc'
+        ? 'Europe PMC'
+        : 'sin fuente';
+  switch (prov.status) {
+    case 'full_text_open':
+      return {
+        label: `OA abierto (${sourceLabel}${prov.pmcid ? ` · ${prov.pmcid}` : ''}${prov.cacheHit ? ' · caché' : ''})`,
+        className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+      };
+    case 'full_text_partial':
+      return {
+        label: `OA parcial (${sourceLabel}${prov.pmcid ? ` · ${prov.pmcid}` : ''})`,
+        className: 'border-teal-200 bg-teal-50 text-teal-800',
+      };
+    case 'not_accessible':
+      return {
+        label: `OA no accesible${prov.pmcid ? ` (${prov.pmcid})` : ''}`,
+        className: 'border-slate-300 bg-slate-100 text-slate-700',
+      };
+    case 'retrieval_failed':
+      return {
+        label: `Fallo transitorio OA${prov.pmcid ? ` (${prov.pmcid})` : ''}`,
+        className: 'border-amber-300 bg-amber-50 text-amber-900',
+      };
+  }
+}
+
 export function HumanValidationPanel({
   supabaseConfigured,
 }: HumanValidationPanelProps) {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
 
-  const [benchmarkVersion, setBenchmarkVersion] = useState('phase6');
+  const [benchmarkVersion, setBenchmarkVersion] = useState('phase6_1');
   const [sourceFile, setSourceFile] = useState<string | null>(null);
   const [cases, setCases] = useState<ValidationCaseReport[]>([]);
   const [reviewsByCaseId, setReviewsByCaseId] = useState<
@@ -253,14 +289,14 @@ export function HumanValidationPanel({
         return;
       }
 
-      const version = casesData.benchmarkVersion ?? 'phase6';
+      const version = casesData.benchmarkVersion ?? 'phase6_1';
       setBenchmarkVersion(version);
       setSourceFile(casesData.sourceFile ?? null);
       setCases(casesData.cases);
 
       const map: Record<string, PersistedHumanReview> = {};
       for (const rev of reviewsData.reviews ?? []) {
-        if (rev.benchmarkVersion === version || !map[rev.caseId]) {
+        if (rev.benchmarkVersion === version) {
           map[rev.caseId] = rev;
         }
       }
@@ -844,12 +880,139 @@ export function HumanValidationPanel({
                           </div>
                         ))}
                       </div>
-                      {activeCase.detectedLimitations.length > 0 && (
-                        <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
-                          <strong>Limitaciones detectadas:</strong>{' '}
-                          {activeCase.detectedLimitations.join(' | ')}
+                      <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] text-amber-950">
+                        <strong>Limitaciones identificadas:</strong>{' '}
+                        {activeCase.detectedLimitations.length > 0
+                          ? activeCase.detectedLimitations.join(' | ')
+                          : 'Ninguna limitación estructural automática registrada; verificar lagunas clínicas manualmente.'}
+                      </div>
+
+                      {/* Estado de recuperación Open Access */}
+                      {activeCase.phase61Metrics?.fullText && (
+                        <div className="mt-2 rounded border border-teal-200 bg-teal-50/50 px-2.5 py-2 text-[10px] text-slate-800">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-teal-950">
+                              Estado de recuperación Open Access (JATS):
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className={
+                                activeCase.phase61Metrics.fullText.isAbstractOnlySynthesis
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900 text-[10px]'
+                                  : 'border-emerald-300 bg-emerald-50 text-emerald-900 text-[10px]'
+                              }
+                            >
+                              {activeCase.phase61Metrics.fullText.isAbstractOnlySynthesis
+                                ? 'Síntesis solo con abstracts'
+                                : `Síntesis enriquecida con texto completo (${activeCase.phase61Metrics.fullText.integratedInSynthesisCount ?? 0} estudios)`}
+                            </Badge>
+                          </div>
+                          <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                            <div>
+                              Candidatos OA / intentados:{' '}
+                              <strong>
+                                {activeCase.phase61Metrics.fullText.openAccessDetectedCount ?? 0} /{' '}
+                                {activeCase.phase61Metrics.fullText.attemptedCount ?? 0}
+                              </strong>
+                            </div>
+                            <div>
+                              Abiertos recuperados:{' '}
+                              <strong>
+                                {activeCase.phase61Metrics.fullText.succeededOpenCount ?? 0}
+                              </strong>{' '}
+                              (Europe PMC:{' '}
+                              {activeCase.phase61Metrics.fullText.recoveredEuropePmcCount ?? 0} · NCBI:{' '}
+                              {activeCase.phase61Metrics.fullText.recoveredNcbiFallbackCount ?? 0})
+                            </div>
+                            <div>
+                              No accesibles / fallos:{' '}
+                              <strong>
+                                {activeCase.phase61Metrics.fullText.notAccessibleCount ?? 0}
+                              </strong>{' '}
+                              / <strong>{activeCase.phase61Metrics.fullText.failedCount ?? 0}</strong>
+                            </div>
+                            <div>
+                              Integrados / caché:{' '}
+                              <strong>
+                                {activeCase.phase61Metrics.fullText.integratedInSynthesisCount ?? 0}
+                              </strong>{' '}
+                              / <strong>{activeCase.phase61Metrics.fullText.cacheHitsCount ?? 0}</strong>
+                            </div>
+                          </div>
                         </div>
                       )}
+
+                      {/* Alertas de Statistical Grounding */}
+                      {activeCase.phase61Metrics?.synthesis?.guardrailAudit && (() => {
+                        const audit = activeCase.phase61Metrics.synthesis.guardrailAudit;
+                        const claimAlertCount = audit.unverifiedStatisticalClaims ?? 0;
+                        const narrativeAlertCount = audit.unverifiedNarrativeStatsCount ?? 0;
+                        const downgradeCount = audit.downgradedForLowOverlap ?? 0;
+                        const claimFlags = audit.unverifiedStatsFlags ?? [];
+                        const narrativeFlags = audit.unverifiedNarrativeStatsFlags ?? [];
+                        const hasAlerts =
+                          claimAlertCount > 0 ||
+                          narrativeAlertCount > 0 ||
+                          downgradeCount > 0 ||
+                          claimFlags.length > 0 ||
+                          narrativeFlags.length > 0;
+
+                        return (
+                          <div
+                            className={`mt-2 rounded border px-2.5 py-2 text-[10px] ${
+                              hasAlerts
+                                ? 'border-rose-300 bg-rose-50/70 text-rose-950'
+                                : 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                Alertas de Statistical Grounding:
+                              </span>
+                              <span>
+                                Claims no verificados: <strong>{claimAlertCount}</strong> · Narrativa:{' '}
+                                <strong>{narrativeAlertCount}</strong> · Degradados por baja cobertura:{' '}
+                                <strong>{downgradeCount}</strong>
+                              </span>
+                            </div>
+                            {claimFlags.length > 0 && (
+                              <ul className="mt-1 list-disc pl-4 text-rose-900">
+                                {claimFlags.map((flag, idx) => (
+                                  <li key={`claim-flag-${idx}`}>{flag}</li>
+                                ))}
+                              </ul>
+                            )}
+                            {narrativeFlags.length > 0 && (
+                              <div className="mt-1.5 flex flex-col gap-1">
+                                {narrativeFlags.map((flag, idx) => (
+                                  <div
+                                    key={`narr-flag-${idx}`}
+                                    className="rounded border border-rose-200 bg-white/80 px-2 py-1 text-[10px] text-rose-950"
+                                  >
+                                    <div>
+                                      <strong>Bloque:</strong> {flag.block} ·{' '}
+                                      <strong>Acción:</strong> {flag.actionTaken}
+                                    </div>
+                                    <div>
+                                      <strong>Detalle:</strong> {flag.reason}
+                                    </div>
+                                    {flag.referencedStudyIds.length > 0 && (
+                                      <div className="font-mono text-[9px] text-slate-600">
+                                        Estudios citados: {flag.referencedStudyIds.join(', ')}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {!hasAlerts && (
+                              <p className="mt-0.5 text-emerald-900">
+                                Sin alertas cuantitativas pendientes de grounding en claims ni en bloques narrativos.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* 2. Síntesis y Claims interactivos */}
@@ -958,6 +1121,90 @@ export function HumanValidationPanel({
                       </div>
                     </div>
 
+                    {/* Estudios utilizados en la síntesis */}
+                    <div className="flex flex-col gap-2">
+                      <h3 className="font-semibold text-slate-900">
+                        Estudios utilizados en la síntesis (
+                        {activeCase.selectedStudiesForSynthesis.length})
+                      </h3>
+                      <div className="flex flex-col gap-1.5">
+                        {activeCase.selectedStudiesForSynthesis.map((sel) => {
+                          const isLinked = highlightedStudyIds.has(sel.studyId);
+                          const prov =
+                            activeCase.phase61Metrics?.fullText?.provenanceByStudyId?.[
+                              sel.studyId
+                            ];
+                          const oaBadge = getOaProvenanceBadge(prov);
+                          const pmidMatch = /^pmid:(\d+)$/i.exec(sel.studyId);
+                          const matchedTop =
+                            activeCase.retrievedStudiesSummary.find(
+                              (st) => st.id === sel.studyId
+                            );
+                          const externalUrl = matchedTop?.pmid
+                            ? `https://pubmed.ncbi.nlm.nih.gov/${matchedTop.pmid}/`
+                            : pmidMatch
+                              ? `https://pubmed.ncbi.nlm.nih.gov/${pmidMatch[1]}/`
+                              : matchedTop?.doi
+                                ? `https://doi.org/${matchedTop.doi}`
+                                : null;
+
+                          return (
+                            <div
+                              key={`${sel.citationNumber}-${sel.studyId}`}
+                              className={`flex flex-col gap-1 rounded-lg border p-2 text-[11px] ${
+                                isLinked
+                                  ? 'border-teal-600 bg-teal-50/70'
+                                  : 'border-slate-200 bg-white'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-slate-900">
+                                  [{sel.citationNumber}] {sel.title}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {sel.consultationScope}
+                                  </Badge>
+                                  {oaBadge && (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${oaBadge.className}`}
+                                    >
+                                      {oaBadge.label}
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                                <span className="font-mono">{sel.studyId}</span>
+                                {prov?.sectionCount !== undefined &&
+                                  prov.sectionCount > 0 && (
+                                    <>
+                                      <span>·</span>
+                                      <span>
+                                        {prov.sectionCount} secciones / {prov.tableCount ?? 0}{' '}
+                                        tablas JATS
+                                      </span>
+                                    </>
+                                  )}
+                                {externalUrl && (
+                                  <a
+                                    href={externalUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 text-teal-700 hover:underline"
+                                  >
+                                    Abrir fuente
+                                    <ExternalLink className="size-2.5" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {/* Estudios recuperados */}
                     <div className="flex flex-col gap-2">
                       <h3 className="font-semibold text-slate-900">
@@ -971,6 +1218,11 @@ export function HumanValidationPanel({
                             activeCase.selectedStudiesForSynthesis.find(
                               (sel) => sel.studyId === st.id
                             );
+                          const prov =
+                            activeCase.phase61Metrics?.fullText?.provenanceByStudyId?.[
+                              st.id
+                            ];
+                          const oaBadge = getOaProvenanceBadge(prov);
                           const externalUrl = st.pmid
                             ? `https://pubmed.ncbi.nlm.nih.gov/${st.pmid}/`
                             : st.doi
@@ -990,13 +1242,21 @@ export function HumanValidationPanel({
                                 <span className="font-medium text-slate-900">
                                   #{st.rank} {st.title}
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   {selectedRef && (
                                     <Badge
                                       variant="outline"
                                       className="border-teal-200 bg-white text-teal-800 text-[10px]"
                                     >
                                       [{selectedRef.citationNumber}] en síntesis
+                                    </Badge>
+                                  )}
+                                  {oaBadge && (
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${oaBadge.className}`}
+                                    >
+                                      {oaBadge.label}
                                     </Badge>
                                   )}
                                   <Badge
