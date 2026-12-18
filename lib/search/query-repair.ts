@@ -63,8 +63,8 @@ const UNAMBIGUOUS_SPANISH_TOKENS = new Set([
   'abierto', 'abierta', 'acerca', 'activos', 'aguda', 'agudo', 'alivio',
   'anadir', 'añadir', 'aporta', 'aportan', 'aquilea', 'aquileo', 'articulacion',
   'articular', 'artroscopia', 'artroscopica', 'artroscopico', 'artrosis',
-  'beneficio', 'beneficios', 'cadera', 'calidad', 'capsulitis', 'cargas',
-  'carga', 'cervicalgia', 'choque', 'ciatica', 'cirugia', 'clinica', 'clinico',
+  'beneficio', 'beneficios', 'cadera', 'calidad', 'cargas',
+  'carga', 'choque', 'ciatica', 'cirugia', 'clinica', 'clinico',
   'codo', 'combinada', 'combinado', 'combinar', 'comparacion', 'comparado',
   'comparar', 'controlado', 'corto', 'coxartrosis', 'criterios', 'cronica',
   'cronico', 'cuello', 'debilidad', 'degenerativa', 'degenerativas', 'deporte',
@@ -78,7 +78,7 @@ const UNAMBIGUOUS_SPANISH_TOKENS = new Set([
   'gatillo', 'gonartrosis', 'graduado', 'graduada', 'hidroterapia', 'hombro',
   'inestabilidad', 'inespecifica', 'inespecifico', 'infraespinoso',
   'infrespinoso', 'intervencion', 'kinesiofobia', 'largo', 'latigazo',
-  'lesion', 'lesiones', 'ligamento', 'lumbar', 'lumbalgia', 'manguito',
+  'lesion', 'lesiones', 'ligamento', 'lumbar', 'manguito',
   'manipulacion', 'mejora', 'mejoran', 'mejorar', 'miofascial', 'movilidad',
   'movilizacion', 'muscular', 'musculoesqueletica', 'musculoesqueletico',
   'neurociencia', 'nuevas', 'ondas', 'osteoartritis', 'paciente', 'pacientes',
@@ -91,7 +91,7 @@ const UNAMBIGUOUS_SPANISH_TOKENS = new Set([
   'sanguineo', 'seca', 'seco', 'seguimiento', 'seguro', 'sindrome', 'sintomas',
   'subacromial', // Note: valid English too! Excluded below via ENGLISH_OVERLAP_ALLOWLIST
   'suelo', 'superior', 'supraespinoso', 'supraspinoso', 'tecnica', 'tecnicas',
-  'tendinopatia', 'tendinitis', 'terapeutica', 'terapeutico', 'terapia',
+  'tendinopatia', 'terapeutica', 'terapeutico', 'terapia',
   'tobillo', 'trapecio', 'tratamiento', 'tunel', 'ultrasonido', 'vendaje',
   'vertebral',
 ]);
@@ -124,6 +124,16 @@ const ENGLISH_OVERLAP_ALLOWLIST = new Set([
   'functional',
   'superior', // allowed in standalone medical English ("superior labral"), handled by context below
   'inferior',
+  // Cognados médicos válidos en inglés y español (evitar falsos positivos)
+  'cervicalgia',
+  'lumbalgia',
+  'neuralgia',
+  'tendinitis',
+  'bursitis',
+  'fasciitis',
+  'arthritis',
+  'radiculopathy',
+  'capsulitis',
 ]);
 
 export function detectPreservedAcronymsOrProperNames(text: string): string[] {
@@ -173,6 +183,11 @@ function isLikelySpanishToken(rawToken: string, fullContextWords: Set<string>): 
 
   if (UNAMBIGUOUS_SPANISH_TOKENS.has(clean)) {
     return true;
+  }
+
+  // Sufijos grecolatinos compartidos en inglés médico cuando no son grafías exclusivamente españolas
+  if (/(?:algia|itis|osis|oma)$/i.test(clean)) {
+    return false;
   }
 
   // Patrones morfológicos inequívocamente castellanos sin coincidir con inglés

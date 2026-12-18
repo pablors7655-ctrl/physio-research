@@ -149,6 +149,49 @@ describe('Fase 6 Módulo A — Query Repair y Validación Lingüística', () => 
     );
   });
 
+  it('acepta cognados médicos válidos como cervicalgia y otros términos -algia/-itis/-osis/-oma sin falsos positivos en validateEnglishSearchTerms', () => {
+    const result = validateEnglishSearchTerms(
+      'chronic neck pain cervicalgia lumbalgia neuralgia tendinitis bursitis fasciitis arthritis radiculopathy tendinosis neuroma',
+      [
+        {
+          originalTerm: 'cervicalgia crónica',
+          englishTerm: 'chronic neck pain',
+          meshTerm: 'Neck Pain',
+          synonyms: ['chronic neck pain', 'cervicalgia', 'cervical pain'],
+          role: 'population',
+        },
+        {
+          originalTerm: 'radiculopatía',
+          englishTerm: 'radiculopathy',
+          synonyms: ['radiculopathy', 'neuralgia'],
+          role: 'population',
+        },
+      ],
+      'Educación terapéutica en cervicalgia crónica'
+    );
+
+    expect(result.hasSpanishLeakage).toBe(false);
+    expect(result.isValidEnglishQuery).toBe(true);
+    expect(result.flaggedSpanishTokens).toEqual([]);
+    expect(result.warnings).toEqual([]);
+
+    // Grafías exclusivamente españolas como artrosis o epicondilitis siguen detectándose
+    const spanishOnly = validateEnglishSearchTerms(
+      'knee artrosis epicondilitis',
+      [
+        {
+          originalTerm: 'artrosis',
+          englishTerm: 'artrosis',
+          synonyms: ['artrosis'],
+          role: 'population',
+        },
+      ]
+    );
+    expect(spanishOnly.hasSpanishLeakage).toBe(true);
+    expect(spanishOnly.flaggedSpanishTokens).toContain('artrosis');
+    expect(spanishOnly.flaggedSpanishTokens).toContain('epicondilitis');
+  });
+
   it('repara Q05 incluso en fallback sin Gemini conservando población, intervención y comparador sin términos en español', async () => {
     const prevGoogle = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
     const prevGemini = process.env.GEMINI_API_KEY;
