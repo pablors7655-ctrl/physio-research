@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import {
   getBetaAllowlistConfig,
-  isClosedBetaEnabled,
   isEmailAllowlistedForBeta,
 } from '@/lib/beta/allowlist';
 import { checkRateLimitAsync, getClientIp } from '@/lib/security/rate-limit';
@@ -16,7 +15,24 @@ const MagicLinkRequestSchema = z.object({
     .max(254, 'Correo electrónico demasiado largo.'),
 });
 
+const GENERIC_MAGIC_LINK_RESPONSE = {
+  sent: true,
+  message:
+    'Si tu cuenta está autorizada, recibirás un enlace de acceso en tu correo electrónico.',
+} as const;
+
 export async function POST(request: Request) {
+  const allowlistConfig = getBetaAllowlistConfig();
+  if (allowlistConfig.betaUnavailable) {
+    return Response.json(
+      {
+        error: 'El acceso a PhysioResearch no está disponible en este momento.',
+        code: 'ACCESS_UNAVAILABLE',
+      },
+      { status: 503 }
+    );
+  }
+
   const clientIp = getClientIp(request);
   const rate = await checkRateLimitAsync(`auth:magic:${clientIp}`, 6, 60_000);
   if (!rate.allowed) {
@@ -64,20 +80,17 @@ export async function POST(request: Request) {
   }
 
   const normalizedEmail = parsed.data.email.trim().toLowerCase();
-  const allowlistConfig = getBetaAllowlistConfig();
 
   if (
-    isClosedBetaEnabled() &&
+    allowlistConfig.closedBetaEnabled &&
     !isEmailAllowlistedForBeta(normalizedEmail, allowlistConfig)
   ) {
-    return Response.json(
-      {
-        error:
-          'Este correo no figura en la lista de acceso de la beta cerrada.',
-        code: 'BETA_NOT_ALLOWLISTED',
-      },
-      { status: 403 }
-    );
+    if (process.env.NODE_ENV !== 'test') {
+      console.info(
+        '[PhysioResearch][MagicLink] Solicitud omitida: correo fuera de la allowlist de beta cerrada.'
+      );
+    }
+    return Response.json(GENERIC_MAGIC_LINK_RESPONSE);
   }
 
   const origin = new URL(request.url).origin;
@@ -86,7 +99,7 @@ export async function POST(request: Request) {
     email: normalizedEmail,
     options: {
       emailRedirectTo: `${origin}/auth/callback`,
-      shouldCreateUser: true,
+      shouldCreateUser: false,
     },
   });
 
@@ -94,15 +107,11 @@ export async function POST(request: Request) {
     return Response.json(
       {
         error:
-          'No se pudo enviar el enlace mágico en este momento. Verifica la configuración de correo en Supabase Auth.',
+          'No se pudo enviar el enlace de acceso en este momento.',
       },
       { status: 502 }
     );
   }
 
-  return Response.json({
-    sent: true,
-    message:
-      'Si tu cuenta está autorizada, recibirás un enlace de acceso en tu correo electrónico.',
-  });
+  return Response.json(GENERIC_MAGIC_LINK_RESPONSE);
 }

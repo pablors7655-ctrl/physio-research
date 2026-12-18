@@ -1,51 +1,30 @@
-import { createHmac } from 'node:crypto';
 import {
   getBetaAllowlistConfig,
   resolveBetaPolicy,
   type BetaAccessDenialReason,
   type BetaAccessPolicy,
-  type BetaAllowlistConfig,
   type BetaAuthUserInput,
 } from '@/lib/beta/allowlist';
+import { computePseudonymousUserId } from '@/lib/beta/salt';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 export interface BetaAccessContext extends BetaAccessPolicy {
   closedBetaEnabled: boolean;
+  betaUnavailable?: boolean;
   supabaseConfigured: boolean;
   internalUserId: string | null;
 }
 
 /**
- * Deriva un identificador pseudónimo interno sin exponer correo electrónico ni nombre.
+ * Deriva un identificador pseudónimo interno mediante HMAC-SHA256 con prefijo de dominio,
+ * independiente del orden de la allowlist y sin incluir el userId real ni el correo.
+ * Devuelve null si BETA_TELEMETRY_SALT falta o no es válida.
  */
 export function buildInternalUserId(
-  userId: string | null | undefined,
-  role: BetaAccessPolicy['role'],
-  email?: string | null,
-  config: BetaAllowlistConfig = getBetaAllowlistConfig()
+  userId: string | null | undefined
 ): string | null {
-  if (!userId) return null;
-  if (role === 'owner') return 'beta-owner';
-
-  const normalizedEmail = email?.trim().toLowerCase();
-  if (normalizedEmail) {
-    const invitedIndex = config.invitedEmails.indexOf(normalizedEmail);
-    if (invitedIndex >= 0) {
-      return `beta-guest-${invitedIndex + 1}`;
-    }
-  }
-
-  const salt =
-    process.env.BETA_TELEMETRY_SALT?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    'physioresearch-closed-beta-v1';
-
-  const digest = createHmac('sha256', salt)
-    .update(userId.trim())
-    .digest('hex')
-    .slice(0, 12);
-  return `usr_${digest}`;
+  return computePseudonymousUserId(userId);
 }
 
 export async function getBetaAccessContext(): Promise<BetaAccessContext> {
@@ -57,6 +36,7 @@ export async function getBetaAccessContext(): Promise<BetaAccessContext> {
     return {
       ...policy,
       closedBetaEnabled: config.closedBetaEnabled,
+      betaUnavailable: config.betaUnavailable,
       supabaseConfigured: false,
       internalUserId: null,
       ...(config.closedBetaEnabled
@@ -81,16 +61,12 @@ export async function getBetaAccessContext(): Promise<BetaAccessContext> {
   }
 
   const policy = resolveBetaPolicy(user, config);
-  const internalUserId = buildInternalUserId(
-    policy.userId,
-    policy.role,
-    user?.email ?? null,
-    config
-  );
+  const internalUserId = buildInternalUserId(policy.userId);
 
   return {
     ...policy,
     closedBetaEnabled: config.closedBetaEnabled,
+    betaUnavailable: config.betaUnavailable,
     supabaseConfigured: true,
     internalUserId,
   };
@@ -118,6 +94,17 @@ export async function requireBetaApiAccess(
   options: BetaApiGuardOptions = {}
 ): Promise<BetaApiGuardResult> {
   const context = await getBetaAccessContext();
+
+  if (context.betaUnavailable || context.reason === 'beta_unavailable') {
+    return {
+      ok: false,
+      response: buildDeniedResponse(
+        503,
+        'El acceso a PhysioResearch no está disponible en este momento.',
+        'ACCESS_UNAVAILABLE'
+      ),
+    };
+  }
 
   if (options.requireOwner) {
     if (!context.supabaseConfigured) {
@@ -258,7 +245,9 @@ export function getBetaDenialMessage(
     case 'validation_not_authorized':
       return 'El módulo /validation está reservado al propietario salvo autorización expresa.';
     case 'supabase_not_configured':
-      return 'Supabase Auth no está configurado en este entorno.';
+      return 'El servicio de autenticación no está disponible en este entorno.';
+    case 'beta_unavailable':
+      return 'El acceso a PhysioResearch no está disponible en este momento.';
     case 'unauthenticated':
     default:
       return 'Acceso restringido a participantes invitados a la beta cerrada.';

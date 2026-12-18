@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { buildSanitizedServerErrorResponse } from '@/lib/beta/telemetry';
 import {
   buildSessionTitle,
   mapSessionSummary,
@@ -11,6 +13,7 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import type { StudyCitationRef } from '@/lib/synthesis/schema';
 
 export async function GET() {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireAuth: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -47,10 +50,13 @@ export async function GET() {
     .limit(50);
 
   if (error) {
-    return Response.json(
-      { error: `Error al cargar historial: ${error.message}` },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'Sessions.GET',
+      correlationId,
+      error,
+      publicMessage: 'No se pudo cargar el historial clínico en este momento.',
+      code: 'SESSION_LIST_FAILED',
+    });
   }
 
   const summaries = (sessions ?? []).map((row) => {
@@ -69,6 +75,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireAuth: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -168,12 +175,13 @@ export async function POST(request: Request) {
     .single();
 
   if (insertSessionError || !insertedSession) {
-    return Response.json(
-      {
-        error: `No se pudo guardar la sesión: ${insertSessionError?.message ?? 'error desconocido'}`,
-      },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'Sessions.POST',
+      correlationId,
+      error: insertSessionError ?? 'error desconocido',
+      publicMessage: 'No se pudo guardar la sesión clínica en este momento.',
+      code: 'SESSION_SAVE_FAILED',
+    });
   }
 
   const citationMap = new Map<string, number>();
@@ -203,10 +211,13 @@ export async function POST(request: Request) {
         .from('research_sessions')
         .delete()
         .eq('id', insertedSession.id);
-      return Response.json(
-        { error: `Error al guardar los estudios: ${studiesError.message}` },
-        { status: 500 }
-      );
+      return buildSanitizedServerErrorResponse({
+        scope: 'Sessions.POST.studies',
+        correlationId,
+        error: studiesError,
+        publicMessage: 'No se pudieron guardar los estudios de la sesión.',
+        code: 'SESSION_STUDIES_SAVE_FAILED',
+      });
     }
   }
 
@@ -236,10 +247,13 @@ export async function POST(request: Request) {
         .from('research_sessions')
         .delete()
         .eq('id', insertedSession.id);
-      return Response.json(
-        { error: `Error al guardar las afirmaciones: ${claimsError.message}` },
-        { status: 500 }
-      );
+      return buildSanitizedServerErrorResponse({
+        scope: 'Sessions.POST.claims',
+        correlationId,
+        error: claimsError,
+        publicMessage: 'No se pudieron guardar las afirmaciones de la sesión.',
+        code: 'SESSION_CLAIMS_SAVE_FAILED',
+      });
     }
   }
 

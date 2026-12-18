@@ -10,16 +10,24 @@ export async function BetaAdminPageContent() {
   }
   const access = await getBetaAccessContext();
 
-  if (!access.authenticated || !access.canAccessBetaAdmin) {
+  if (
+    access.betaUnavailable ||
+    !access.authenticated ||
+    !access.canAccessBetaAdmin
+  ) {
+    const isUnavailable = Boolean(access.betaUnavailable);
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#F7F8F9] px-4 py-12">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
           <h1 className="text-base font-semibold text-slate-900">
-            Acceso restringido al propietario
+            {isUnavailable
+              ? 'Acceso no disponible'
+              : 'Acceso restringido al propietario'}
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-slate-600">
-            El panel privado <code>/beta-admin</code> solo es accesible para la
-            cuenta del propietario configurada en el servidor.
+            {isUnavailable
+              ? 'El acceso a PhysioResearch no está disponible en este momento.'
+              : 'El panel privado /beta-admin solo es accesible para la cuenta del propietario configurada en el servidor.'}
           </p>
           <Link
             href="/"

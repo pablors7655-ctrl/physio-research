@@ -26,6 +26,8 @@ const ENV_KEYS = [
   'BETA_INVITED_EMAILS',
   'BETA_VALIDATION_ALLOWED_EMAILS',
   'BETA_TELEMETRY_SALT',
+  'BETA_STORE_FEEDBACK_COMMENTS',
+  'BETA_LOG_REDACTED_QUERY',
   'SUPABASE_SERVICE_ROLE_KEY',
   'NEXT_PUBLIC_SUPABASE_URL',
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
@@ -320,6 +322,9 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
     process.env.BETA_OWNER_EMAIL = 'owner@clinica.es';
     process.env.BETA_INVITED_EMAILS = 'fisio1@clinica.es,fisio2@clinica.es';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'dummy-service-role';
+    process.env.BETA_TELEMETRY_SALT =
+      'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
+    process.env.BETA_STORE_FEEDBACK_COMMENTS = 'true';
 
     const insertedTelemetry: Array<Record<string, unknown>> = [];
     const insertedOpenAlexLogs: Array<Record<string, unknown>> = [];
@@ -549,10 +554,11 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
     expect(insertedTelemetry[0]).toMatchObject({
       event_type: 'search',
       search_id: searchBody.searchId,
-      internal_user_id: 'beta-guest-1',
       actor_role: 'participant',
       status: 'success',
     });
+    expect(String(insertedTelemetry[0].internal_user_id)).toMatch(/^usr_[a-f0-9]{16}$/);
+    expect(String(insertedTelemetry[0].internal_user_id)).not.toContain('uid-guest-1');
     expect(insertedOpenAlexLogs).toHaveLength(1);
     expect(insertedOpenAlexLogs[0]).toMatchObject({
       search_id: searchBody.searchId,
@@ -576,7 +582,7 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
     expect(synthTelemetry).toMatchObject({
       event_type: 'synthesis',
       search_id: searchBody.searchId,
-      internal_user_id: 'beta-guest-1',
+      internal_user_id: insertedTelemetry[0].internal_user_id,
       studies_used_count: 1,
       abstract_only_count: 1,
       full_text_count: 0,
@@ -597,6 +603,9 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
     process.env.BETA_OWNER_EMAIL = 'owner@clinica.es';
     process.env.BETA_INVITED_EMAILS = 'fisio1@clinica.es,fisio2@clinica.es';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'dummy-service-role';
+    process.env.BETA_TELEMETRY_SALT =
+      'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
+    process.env.BETA_STORE_FEEDBACK_COMMENTS = 'true';
 
     const searchId = saveServerSearchSession(
       {
@@ -644,27 +653,7 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
         auth: {
           getUser: async () => ({ data: { user: currentUser }, error: null }),
         },
-        from: (table: string) => {
-          if (table === 'beta_feedback') {
-            return {
-              insert: (row: Record<string, unknown>) => ({
-                select: () => ({
-                  single: async () => {
-                    const saved = {
-                      id: `fb-${storedFeedback.length + 1}`,
-                      created_at: '2026-12-18T12:10:00.000Z',
-                      updated_at: '2026-12-18T12:10:00.000Z',
-                      ...row,
-                    };
-                    storedFeedback.push(saved);
-                    return { data: saved, error: null };
-                  },
-                }),
-              }),
-            };
-          }
-          return {};
-        },
+        from: () => ({}),
       }),
       createSupabaseAdminClient: () => ({
         rpc: async (fn: string, args: Record<string, unknown>) => {
@@ -700,7 +689,25 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
             };
             return chain;
           };
-          if (table === 'beta_feedback') return buildQuery(storedFeedback);
+          if (table === 'beta_feedback') {
+            return {
+              ...buildQuery(storedFeedback),
+              insert: (row: Record<string, unknown>) => ({
+                select: () => ({
+                  single: async () => {
+                    const saved = {
+                      id: `fb-${storedFeedback.length + 1}`,
+                      created_at: '2026-12-18T12:10:00.000Z',
+                      updated_at: '2026-12-18T12:10:00.000Z',
+                      ...row,
+                    };
+                    storedFeedback.push(saved);
+                    return { data: saved, error: null };
+                  },
+                }),
+              }),
+            };
+          }
           return buildQuery([]);
         },
       }),
@@ -731,7 +738,8 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
     );
     expect(fbRes.status).toBe(201);
     expect(storedFeedback[0]).not.toHaveProperty('email');
-    expect(storedFeedback[0].internal_user_id).toBe('beta-guest-1');
+    expect(String(storedFeedback[0].internal_user_id)).toMatch(/^usr_[a-f0-9]{16}$/);
+    expect(String(storedFeedback[0].internal_user_id)).not.toContain('uid-guest-1');
 
     // 2. Invitado intenta acceder a /api/beta/admin -> 403
     const guestAdminRes = await getAdmin(
@@ -760,7 +768,7 @@ describe('Beta Cerrada Bloque A — Allowlist, Proxy, SQL Telemetry y Endpoints'
       feedback: Array<{ comment: string; internal_user_id: string }>;
     };
     expect(adminBody.summary.feedback.total).toBe(1);
-    expect(adminBody.feedback[0].internal_user_id).toBe('beta-guest-1');
+    expect(adminBody.feedback[0].internal_user_id).toBe(storedFeedback[0].internal_user_id);
 
     const ownerExportRes = await exportAdmin(
       new NextRequest('http://localhost/api/beta/admin/export?format=csv&dataset=feedback')

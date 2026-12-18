@@ -17,6 +17,7 @@ interface AuthSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   supabaseConfigured: boolean;
+  closedBetaEnabled?: boolean;
   onAuthenticated: () => void;
 }
 
@@ -24,9 +25,12 @@ export function AuthSheet({
   open,
   onOpenChange,
   supabaseConfigured,
+  closedBetaEnabled = true,
   onAuthenticated,
 }: AuthSheetProps) {
   const [mode, setMode] = useState<'signin' | 'signup' | 'magic'>('signin');
+  const effectiveMode =
+    closedBetaEnabled && mode === 'signup' ? 'signin' : mode;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -42,13 +46,36 @@ export function AuthSheet({
     setNotice(null);
 
     try {
-      const supabase = createSupabaseBrowserClient();
+      if (effectiveMode === 'magic') {
+        if (closedBetaEnabled) {
+          const res = await fetch('/api/auth/magic-link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email.trim() }),
+          });
+          const data = (await res.json()) as {
+            message?: string;
+            error?: string;
+          };
+          if (!res.ok) {
+            setError(
+              data.error ?? 'No se pudo solicitar el enlace de acceso.'
+            );
+            return;
+          }
+          setNotice(
+            data.message ??
+              'Si tu cuenta está autorizada, recibirás un enlace de acceso en tu correo electrónico.'
+          );
+          return;
+        }
 
-      if (mode === 'magic') {
+        const supabase = createSupabaseBrowserClient();
         const { error: otpError } = await supabase.auth.signInWithOtp({
           email: email.trim(),
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback`,
+            shouldCreateUser: false,
           },
         });
         if (otpError) {
@@ -61,7 +88,14 @@ export function AuthSheet({
         return;
       }
 
-      if (mode === 'signup') {
+      if (effectiveMode === 'signup') {
+        if (closedBetaEnabled) {
+          setError(
+            'El registro público está desactivado durante la beta cerrada.'
+          );
+          return;
+        }
+        const supabase = createSupabaseBrowserClient();
         const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
@@ -84,6 +118,7 @@ export function AuthSheet({
         return;
       }
 
+      const supabase = createSupabaseBrowserClient();
       const { error: signInError } = await supabase.auth.signInWithPassword({
         email: email.trim(),
         password,
@@ -153,7 +188,11 @@ export function AuthSheet({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 text-xs">
+              <div
+                className={`grid gap-1 rounded-lg bg-slate-100 p-1 text-xs ${
+                  closedBetaEnabled ? 'grid-cols-2' : 'grid-cols-3'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => {
@@ -162,28 +201,30 @@ export function AuthSheet({
                     setNotice(null);
                   }}
                   className={`rounded-md py-1.5 font-medium transition-colors ${
-                    mode === 'signin'
+                    effectiveMode === 'signin'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Entrar
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signup');
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className={`rounded-md py-1.5 font-medium transition-colors ${
-                    mode === 'signup'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Crear cuenta
-                </button>
+                {!closedBetaEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('signup');
+                      setError(null);
+                      setNotice(null);
+                    }}
+                    className={`rounded-md py-1.5 font-medium transition-colors ${
+                      effectiveMode === 'signup'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Crear cuenta
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -192,7 +233,7 @@ export function AuthSheet({
                     setNotice(null);
                   }}
                   className={`rounded-md py-1.5 font-medium transition-colors ${
-                    mode === 'magic'
+                    effectiveMode === 'magic'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -219,7 +260,7 @@ export function AuthSheet({
                   />
                 </div>
 
-                {mode !== 'magic' && (
+                {effectiveMode !== 'magic' && (
                   <div className="flex flex-col gap-1.5">
                     <label
                       htmlFor="auth-password"
@@ -263,12 +304,12 @@ export function AuthSheet({
                       <Loader2 className="size-4 animate-spin" />
                       Procesando...
                     </>
-                  ) : mode === 'magic' ? (
+                  ) : effectiveMode === 'magic' ? (
                     <>
                       <Mail className="size-4" />
                       Enviar enlace de acceso
                     </>
-                  ) : mode === 'signup' ? (
+                  ) : effectiveMode === 'signup' ? (
                     'Registrar cuenta'
                   ) : (
                     'Iniciar sesión'

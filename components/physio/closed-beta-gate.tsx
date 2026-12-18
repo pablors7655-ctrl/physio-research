@@ -6,6 +6,7 @@ import { BetaPrivacyNotice } from '@/components/physio/beta-privacy-notice';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { performClientSignOut } from '@/lib/supabase/sign-out';
 import type { BetaAccessDenialReason } from '@/lib/beta/allowlist';
 import {
   Activity,
@@ -40,7 +41,9 @@ export function ClosedBetaGate({
       ? 'Tu cuenta no está incluida en la lista de acceso de esta beta cerrada.'
       : callbackError === 'auth_failed'
         ? 'El enlace de acceso ha caducado o no es válido. Solicita uno nuevo.'
-        : null
+        : callbackError === 'unavailable'
+          ? 'El acceso a PhysioResearch no está disponible en este momento.'
+          : null
   );
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -99,10 +102,24 @@ export function ClosedBetaGate({
 
   const handleSignOut = async () => {
     if (!supabaseConfigured) return;
+    setError(null);
     const supabase = createSupabaseBrowserClient();
-    await supabase.auth.signOut();
-    router.replace('/');
-    router.refresh();
+    const signOutResult = await performClientSignOut({
+      supabase,
+      router,
+      onCleared: () => {
+        setEmail('');
+        setPassword('');
+        setError(null);
+        setNotice(null);
+      },
+    });
+    if (!signOutResult.ok) {
+      setError(
+        signOutResult.errorMessage ??
+          'No se pudo cerrar la sesión en este momento. Inténtalo de nuevo.'
+      );
+    }
   };
 
   return (
@@ -126,20 +143,35 @@ export function ClosedBetaGate({
           <BetaPrivacyNotice compact />
         </div>
 
-        {!supabaseConfigured ? (
-          <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-            Supabase Auth no está configurado en el servidor. Configura las
-            variables de entorno antes de habilitar la beta cerrada.
+        {reason === 'beta_unavailable' ? (
+          <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+            <Lock className="mt-0.5 size-4 shrink-0" />
+            <span>
+              El acceso privado a PhysioResearch no está disponible en este
+              momento.
+            </span>
           </div>
-        ) : authenticated && reason === 'not_allowlisted' ? (
+        ) : !supabaseConfigured ? (
+          <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+            El servicio de autenticación no está disponible en este momento.
+          </div>
+        ) : authenticated &&
+          (reason === 'not_allowlisted' || reason === 'unconfirmed_email') ? (
           <div className="mt-5 space-y-4">
             <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-900">
               <Lock className="mt-0.5 size-4 shrink-0" />
               <span>
-                Has iniciado sesión, pero esta cuenta no está autorizada en la
-                lista de participantes de la beta cerrada.
+                {reason === 'unconfirmed_email'
+                  ? 'Debes confirmar tu correo electrónico antes de acceder a la beta cerrada.'
+                  : 'Has iniciado sesión, pero esta cuenta no está autorizada en la lista de participantes de la beta cerrada.'}
               </span>
             </div>
+            {error && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-900">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
             <Button
               type="button"
               variant="outline"

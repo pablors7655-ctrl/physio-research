@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { buildSanitizedServerErrorResponse } from '@/lib/beta/telemetry';
 import {
   buildSessionTitle,
   rehydrateSessionDetail,
@@ -23,6 +25,7 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireAuth: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -88,10 +91,13 @@ export async function GET(
   ]);
 
   if (studiesErr || claimsErr) {
-    return Response.json(
-      { error: 'Error al recuperar los detalles de la sesión.' },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'SessionsById.GET',
+      correlationId,
+      error: studiesErr ?? claimsErr,
+      publicMessage: 'Error al recuperar los detalles de la sesión.',
+      code: 'SESSION_DETAIL_FAILED',
+    });
   }
 
   const detail = rehydrateSessionDetail(
@@ -116,6 +122,7 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireAuth: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -223,12 +230,13 @@ export async function PATCH(
     ]);
 
   if (delStudiesErr || delClaimsErr) {
-    return Response.json(
-      {
-        error: `Error al limpiar registros previos de la sesión: ${delStudiesErr?.message ?? delClaimsErr?.message}`,
-      },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'SessionsById.PATCH.cleanup',
+      correlationId,
+      error: delStudiesErr ?? delClaimsErr,
+      publicMessage: 'No se pudo actualizar la sesión en este momento.',
+      code: 'SESSION_CLEANUP_FAILED',
+    });
   }
 
   const citationMap = new Map<string, number>();
@@ -254,10 +262,13 @@ export async function PATCH(
       );
 
     if (insStudiesErr) {
-      return Response.json(
-        { error: `Error al actualizar estudios: ${insStudiesErr.message}` },
-        { status: 500 }
-      );
+      return buildSanitizedServerErrorResponse({
+        scope: 'SessionsById.PATCH.studies',
+        correlationId,
+        error: insStudiesErr,
+        publicMessage: 'No se pudieron actualizar los estudios de la sesión.',
+        code: 'SESSION_STUDIES_UPDATE_FAILED',
+      });
     }
   }
 
@@ -283,10 +294,14 @@ export async function PATCH(
       );
 
     if (insClaimsErr) {
-      return Response.json(
-        { error: `Error al actualizar afirmaciones: ${insClaimsErr.message}` },
-        { status: 500 }
-      );
+      return buildSanitizedServerErrorResponse({
+        scope: 'SessionsById.PATCH.claims',
+        correlationId,
+        error: insClaimsErr,
+        publicMessage:
+          'No se pudieron actualizar las afirmaciones de la sesión.',
+        code: 'SESSION_CLAIMS_UPDATE_FAILED',
+      });
     }
   }
 
@@ -308,6 +323,7 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireAuth: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -344,10 +360,13 @@ export async function DELETE(
     .select('id');
 
   if (error) {
-    return Response.json(
-      { error: `No se pudo eliminar la sesión: ${error.message}` },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'SessionsById.DELETE',
+      correlationId,
+      error,
+      publicMessage: 'No se pudo eliminar la sesión en este momento.',
+      code: 'SESSION_DELETE_FAILED',
+    });
   }
 
   if (!deletedRows || deletedRows.length === 0) {

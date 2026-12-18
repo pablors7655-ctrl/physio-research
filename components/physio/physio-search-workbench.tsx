@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,7 @@ import type {
   SavedSessionSummary,
 } from '@/lib/persistence/types';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { performClientSignOut } from '@/lib/supabase/sign-out';
 import type {
   SynthesisResponsePayload,
   TraceableClaim,
@@ -59,6 +61,7 @@ interface PhysioSearchWorkbenchProps {
   supabaseConfigured: boolean;
   canAccessValidation?: boolean;
   canAccessBetaAdmin?: boolean;
+  closedBetaEnabled?: boolean;
 }
 
 const EXAMPLE_QUERIES = [
@@ -79,7 +82,9 @@ export function PhysioSearchWorkbench({
   supabaseConfigured,
   canAccessValidation = true,
   canAccessBetaAdmin = false,
+  closedBetaEnabled = true,
 }: PhysioSearchWorkbenchProps) {
+  const router = useRouter();
   const [question, setQuestion] = useState('');
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS);
   const [loading, setLoading] = useState(false);
@@ -142,6 +147,32 @@ export function PhysioSearchWorkbench({
     }
   }, [supabaseConfigured]);
 
+  const clearClinicalClientState = useCallback(() => {
+    setUserEmail(null);
+    setAuthOpen(false);
+    setQuestion('');
+    setFilters(INITIAL_FILTERS);
+    setLoading(false);
+    setError(null);
+    setResult(null);
+    setSynthesisLoading(false);
+    setSynthesisError(null);
+    setSynthesis(null);
+    setSelectedClaimId(null);
+    setFocusedStudyId(null);
+    setDetailStudyId(null);
+    setFullTextByStudyId({});
+    setHistorySessions([]);
+    setHistoryLoading(false);
+    setHistoryError(null);
+    setActiveSessionId(null);
+    setLoadingSessionId(null);
+    setSavingSession(false);
+    setPersistenceMessage(null);
+    setHistorySheetOpen(false);
+    setFlaggedStudyForFeedback(null);
+  }, []);
+
   useEffect(() => {
     if (!supabaseConfigured) return;
 
@@ -159,7 +190,11 @@ export function PhysioSearchWorkbench({
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        clearClinicalClientState();
+        return;
+      }
       const email = session?.user?.email ?? null;
       setUserEmail(email);
       if (email) {
@@ -174,16 +209,22 @@ export function PhysioSearchWorkbench({
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [supabaseConfigured, loadHistory]);
+  }, [supabaseConfigured, loadHistory, clearClinicalClientState]);
 
   const handleSignOut = async () => {
     if (!supabaseConfigured) return;
     const supabase = createSupabaseBrowserClient();
-    await supabase.auth.signOut();
-    setUserEmail(null);
-    setHistorySessions([]);
-    setActiveSessionId(null);
-    setPersistenceMessage(null);
+    const signOutResult = await performClientSignOut({
+      supabase,
+      router,
+      onCleared: clearClinicalClientState,
+    });
+    if (!signOutResult.ok) {
+      setError(
+        signOutResult.errorMessage ??
+          'No se pudo cerrar la sesión en este momento. Inténtalo de nuevo.'
+      );
+    }
   };
 
   const runSearch = async (
@@ -1067,6 +1108,7 @@ export function PhysioSearchWorkbench({
         open={authOpen}
         onOpenChange={setAuthOpen}
         supabaseConfigured={supabaseConfigured}
+        closedBetaEnabled={closedBetaEnabled}
         onAuthenticated={() => void loadHistory()}
       />
     </div>

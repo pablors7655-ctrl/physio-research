@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
-import { recordSynthesisTelemetrySafe } from '@/lib/beta/telemetry';
+import {
+  recordSynthesisTelemetrySafe,
+  sanitizeErrorForTelemetry,
+} from '@/lib/beta/telemetry';
 import { enrichTopStudiesWithOpenAccessFullText } from '@/lib/retrieval/full-text';
 import {
   attachFullTextToServerSearchAsync,
@@ -261,10 +264,13 @@ export async function POST(request: Request) {
       });
       return Response.json(
         {
-          error: err.message,
-          code: 'MISSING_GEMINI_API_KEY',
+          error: 'El servicio de síntesis clínica no está disponible en este momento.',
+          code: 'SYNTHESIS_UNAVAILABLE',
         },
-        { status: 503 }
+        {
+          status: 503,
+          headers: { 'x-correlation-id': correlationId },
+        }
       );
     }
     if (err instanceof InsufficientEvidenceError) {
@@ -289,10 +295,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const message =
-      err instanceof Error
-        ? err.message
-        : 'Error inesperado al generar la síntesis clínica con Gemini.';
+    const sanitizedError = sanitizeErrorForTelemetry(err);
+    if (process.env.NODE_ENV !== 'test' && sanitizedError) {
+      console.warn(
+        `[PhysioResearch][Synthesize] Error interno (${correlationId}): ${sanitizedError}`
+      );
+    }
 
     await recordSynthesisTelemetrySafe({
       access: betaGuard.context,
@@ -307,6 +315,16 @@ export async function POST(request: Request) {
       fullTextAudit,
     });
 
-    return Response.json({ error: message }, { status: 502 });
+    return Response.json(
+      {
+        error:
+          'No se pudo generar la síntesis clínica en este momento. Inténtalo de nuevo más tarde.',
+        code: 'SYNTHESIS_FAILED',
+      },
+      {
+        status: 502,
+        headers: { 'x-correlation-id': correlationId },
+      }
+    );
   }
 }

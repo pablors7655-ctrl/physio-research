@@ -1,16 +1,19 @@
-import { createHash } from 'node:crypto';
-import type { BetaAccessContext } from '@/lib/beta/auth';
-import { evaluateOpenAlexOnlyRelevance } from '@/lib/search/ranking';
-import { isSupabaseConfigured } from '@/lib/supabase/config';
+import { buildInternalUserId, type BetaAccessContext } from '@/lib/beta/auth';
 import {
-  createSupabaseAdminClient,
-  createSupabaseServerClient,
-} from '@/lib/supabase/server';
+  computeKeyedTelemetryHmac,
+  reportInvalidTelemetrySaltOnce,
+  validateTelemetrySalt,
+} from '@/lib/beta/salt';
+import { PHYSIOTHERAPY_LEXICON } from '@/lib/search/clinical-lexicon';
+import { PRESERVED_CLINICAL_TERMS } from '@/lib/search/query-repair';
+import { evaluateOpenAlexOnlyRelevance } from '@/lib/search/ranking';
+import { createSupabaseAdminClient } from '@/lib/supabase/server';
 import type {
   SynthesisGuardrailAudit,
   SynthesisResponsePayload,
 } from '@/lib/synthesis/schema';
 import type {
+  ClinicalConcept,
   ClinicalConceptRole,
   ClinicalSearchStrategy,
   NormalizedStudy,
@@ -49,6 +52,127 @@ export interface OpenAlexFilterObservation {
   discardReasonsSummary: Record<string, number>;
 }
 
+const LABELED_PII_CONNECTOR_SPLIT =
+  /\s+(?=\[(?:EMAIL|URL|DATE_REDACTED|ID_REDACTED|CREDENTIAL_REDACTED|JWT_REDACTED|REDACTED)\]|(?:dni|nie|nhc|historia|telefono|teléfono|tel|correo|email|paciente|nombre|apellidos|usuario|patient|name|surname)\s*[:=]|(?:consulta|presenta|refiere|acude|tiene|padece|sufre|con|with|presents|suffers|who)\b)/i;
+
+interface CanonicalConceptDefinition {
+  role: ClinicalConceptRole;
+  englishTerm: string;
+  meshTerm: string | null;
+}
+
+function normalizeCanonicalConceptKey(value: string): string {
+  return value.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const CANONICAL_LEXICON_CONCEPTS = (() => {
+  const map = new Map<string, CanonicalConceptDefinition>();
+  for (const entry of PHYSIOTHERAPY_LEXICON) {
+    if (entry.role === 'general') continue;
+    const def: CanonicalConceptDefinition = {
+      role: entry.role,
+      englishTerm: entry.englishTerm,
+      meshTerm: entry.meshTerm ?? null,
+    };
+    map.set(normalizeCanonicalConceptKey(entry.englishTerm), def);
+  }
+  for (const entry of PHYSIOTHERAPY_LEXICON) {
+    if (entry.role === 'general') continue;
+    const def: CanonicalConceptDefinition = {
+      role: entry.role,
+      englishTerm: entry.englishTerm,
+      meshTerm: entry.meshTerm ?? null,
+    };
+    for (const syn of entry.synonyms) {
+      const key = normalizeCanonicalConceptKey(syn);
+      if (key && !map.has(key)) {
+        map.set(key, def);
+      }
+    }
+  }
+  return map;
+})();
+
+const CANONICAL_PRESERVED_CLINICAL_TERMS = (() => {
+  const map = new Map<string, string>();
+  for (const item of PRESERVED_CLINICAL_TERMS) {
+    map.set(normalizeCanonicalConceptKey(item.canonical), item.canonical);
+  }
+  return map;
+})();
+
+/**
+ * Frontera de privacidad para telemetría PICO:
+ * descarta cualquier término libre, residual (`role: 'general'`) o generado por IA
+ * que no coincida de forma exacta con una entrada canónica del lexicón clínico
+ * o de la lista autorizada de términos clínicos preservados.
+ */
+export function sanitizeDetectedPicConceptsForTelemetry(
+  concepts: ClinicalConcept[]
+): DetectedPicConceptLog[] {
+  const result: DetectedPicConceptLog[] = [];
+  const seen = new Set<string>();
+
+  for (const concept of concepts) {
+    const key = normalizeCanonicalConceptKey(concept.englishTerm);
+    if (!key) continue;
+
+    let resolved: DetectedPicConceptLog | null = null;
+
+    if (concept.role === 'general') {
+      const canonicalPreserved = CANONICAL_PRESERVED_CLINICAL_TERMS.get(key);
+      if (canonicalPreserved) {
+        resolved = {
+          role: 'general',
+          englishTerm: canonicalPreserved,
+          meshTerm: null,
+        };
+      }
+    } else {
+      const lexiconMatch = CANONICAL_LEXICON_CONCEPTS.get(key);
+      if (lexiconMatch) {
+        const preservedRole =
+          (lexiconMatch.role === 'intervention' &&
+            concept.role === 'comparator') ||
+          (lexiconMatch.role === 'comparator' &&
+            concept.role === 'intervention')
+            ? concept.role
+            : lexiconMatch.role;
+        resolved = {
+          role: preservedRole,
+          englishTerm: lexiconMatch.englishTerm,
+          meshTerm: lexiconMatch.meshTerm,
+        };
+      } else {
+        const canonicalPreserved = CANONICAL_PRESERVED_CLINICAL_TERMS.get(key);
+        if (canonicalPreserved) {
+          resolved = {
+            role: concept.role,
+            englishTerm: canonicalPreserved,
+            meshTerm: null,
+          };
+        }
+      }
+    }
+
+    if (!resolved) continue;
+    const dedupKey = `${resolved.role}:${resolved.englishTerm.toLowerCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    result.push(resolved);
+  }
+
+  return result;
+}
+
+export function isRedactedQueryLoggingEnabled(): boolean {
+  return process.env.BETA_LOG_REDACTED_QUERY === 'true';
+}
+
+export function isFeedbackCommentStorageEnabled(): boolean {
+  return process.env.BETA_STORE_FEEDBACK_COMMENTS === 'true';
+}
+
 export function getAppVersionForTelemetry(): string | null {
   const candidates = [
     process.env.VERCEL_GIT_COMMIT_SHA,
@@ -66,24 +190,97 @@ export function getAppVersionForTelemetry(): string | null {
   return null;
 }
 
-export function sanitizeClinicalQueryForTelemetry(rawQuery: string): string {
-  const collapsed = rawQuery.replace(/\s+/g, ' ').trim();
+/**
+ * Redacta patrones reconocibles de PII y credenciales.
+ * IMPORTANTE: ninguna expresión regular garantiza eliminar todos los nombres propios
+ * sin etiqueta; la redacción es una defensa adicional y no anonimiza texto libre.
+ */
+export function redactPotentialPiiAndCredentials(
+  rawText: string,
+  maxLength: number
+): string {
+  const noControl = rawText.replace(
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,
+    ''
+  );
+  const collapsed = noControl.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+
   const redacted = collapsed
+    // 1. Credenciales y tokens comunes
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[CREDENTIAL_REDACTED]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g,
+      '[JWT_REDACTED]'
+    )
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|sb_(?:secret|publishable)_[A-Za-z0-9_-]+)\b/g,
+      '[CREDENTIAL_REDACTED]'
+    )
+    .replace(
+      /\b(api[_-]?key|apikey|key|token|secret|password|passwd|pwd|auth)\s*[:=]\s*[^\s&;,"']+/gi,
+      '$1=[REDACTED]'
+    )
+    // 2. Correos y URLs
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]')
     .replace(/https?:\/\/[^\s]+/gi, '[URL]')
+    // 3. Valores etiquetados (incluyendo nombres/apellidos de varias palabras sin devorar placeholders ya redactados)
     .replace(
-      /\b(paciente|nombre|apellidos|dni|nie|nhc|telefono|teléfono|correo|email)\s*[:=]\s*[^\s,;]+/gi,
-      '$1:[REDACTED]'
+      /\b(paciente|nombre|apellidos|usuario|patient|name|surname|dni|nie|nhc|historia|telefono|teléfono|tel|correo|email)\s*[:=]\s*([^,;.|()\n]{1,80})/gi,
+      (fullMatch: string, label: string, value: string) => {
+        const trimmedVal = value.trim();
+        if (/^\[(?:EMAIL|URL|DATE_REDACTED|ID_REDACTED|CREDENTIAL_REDACTED|JWT_REDACTED|REDACTED)\]$/.test(trimmedVal)) {
+          return `${label}: ${trimmedVal}`;
+        }
+        const parts = value.split(LABELED_PII_CONNECTOR_SPLIT);
+        if (parts.length > 1) {
+          const rest = parts.slice(1).join('');
+          return `${label}: [REDACTED]${rest}`;
+        }
+        if (/^\[(?:EMAIL|URL)/.test(trimmedVal)) {
+          return fullMatch;
+        }
+        return `${label}: [REDACTED]`;
+      }
     )
-    .replace(/\b(?:\d{8}[A-Za-z]|[XYZxyz]\d{7}[A-Za-z])\b/g, '[ID_REDACTED]')
-    .replace(/(?:\+?\d[\d\s().-]{5,}\d)/g, '[ID_REDACTED]');
+    // 4. Fechas identificables (dd/mm/yyyy, dd-mm-yyyy, yyyy-mm-dd, "12 de marzo de 1985")
+    .replace(
+      /\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b/g,
+      '[DATE_REDACTED]'
+    )
+    .replace(
+      /\b\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{2,4})?\b/gi,
+      '[DATE_REDACTED]'
+    )
+    // 5. DNI / NIE y secuencias numéricas largas / teléfonos
+    .replace(
+      /\b(?:\d{8}[-\s]?[A-Za-z]|[XYZxyz][-\s]?\d{7}[-\s]?[A-Za-z])\b/g,
+      '[ID_REDACTED]'
+    )
+    .replace(/(?:\+?\d[\d\s().-]{5,}\d)/g, '[ID_REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
+  if (redacted.length <= maxLength) return redacted;
+  return `${redacted.slice(0, Math.max(0, maxLength - 3))}...`;
 }
 
-export function hashQueryForTelemetry(rawQuery: string): string {
+export function sanitizeClinicalQueryForTelemetry(rawQuery: string): string {
+  return redactPotentialPiiAndCredentials(rawQuery, 240);
+}
+
+export function sanitizeFeedbackCommentForTelemetry(rawComment: string): string {
+  return redactPotentialPiiAndCredentials(rawComment, 2000);
+}
+
+export function hashQueryForTelemetry(
+  rawQuery: string,
+  rawSalt?: string
+): string | null {
   const normalized = rawQuery.replace(/\s+/g, ' ').trim().toLowerCase();
-  return createHash('sha256').update(normalized).digest('hex');
+  if (!normalized) return null;
+  return computeKeyedTelemetryHmac(normalized, rawSalt);
 }
 
 export function sanitizeErrorForTelemetry(error: unknown): string | null {
@@ -96,18 +293,65 @@ export function sanitizeErrorForTelemetry(error: unknown): string | null {
         : 'Error técnico no especificado';
 
   const sanitized = raw
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[CREDENTIAL_REDACTED]')
     .replace(
-      /\b(api[_-]?key|apikey|key|token|secret|password)\s*[:=]\s*[^\s&;,"']+/gi,
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g,
+      '[JWT_REDACTED]'
+    )
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|sb_(?:secret|publishable)_[A-Za-z0-9_-]+)\b/g,
+      '[CREDENTIAL_REDACTED]'
+    )
+    .replace(
+      /\b(api[_-]?key|apikey|key|token|secret|password|passwd|pwd|auth)\s*[:=]\s*[^\s&;,"']+/gi,
       '$1=[REDACTED]'
     )
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]')
     .replace(/\?[^\s"']+/g, '?[QUERY_REDACTED]')
+    .replace(/[A-Za-z]:\\[^\s"']+/g, '[PATH_REDACTED]')
+    .replace(/\/(?:var|home|Users|usr|app|opt|srv|etc)\/[^\s"']+/g, '[PATH_REDACTED]')
     .replace(/\s+/g, ' ')
     .trim();
 
   if (!sanitized) return null;
   return sanitized.length > 240 ? `${sanitized.slice(0, 237)}...` : sanitized;
+}
+
+export function buildSanitizedServerErrorResponse(options: {
+  scope: string;
+  correlationId: string;
+  error: unknown;
+  publicMessage: string;
+  code: string;
+  status?: number;
+}): Response {
+  const rawMessage =
+    options.error instanceof Error
+      ? options.error
+      : options.error &&
+          typeof options.error === 'object' &&
+          'message' in options.error &&
+          typeof (options.error as { message?: unknown }).message === 'string'
+        ? (options.error as { message: string }).message
+        : options.error;
+  const sanitized = sanitizeErrorForTelemetry(rawMessage) ?? 'error interno';
+  if (process.env.NODE_ENV !== 'test') {
+    console.warn(
+      `[PhysioResearch][${options.scope}] (${options.correlationId}) ${sanitized}`
+    );
+  }
+  return Response.json(
+    {
+      error: options.publicMessage,
+      code: options.code,
+      correlationId: options.correlationId,
+    },
+    {
+      status: options.status ?? 500,
+      headers: { 'x-correlation-id': options.correlationId },
+    }
+  );
 }
 
 export function observeOpenAlexOnlyFilter(
@@ -119,12 +363,8 @@ export function observeOpenAlexOnlyFilter(
     (s) => s.sources?.length === 1 && s.sources[0] === 'openalex'
   );
 
-  const detectedPicConcepts: DetectedPicConceptLog[] = strategy.concepts.map(
-    (c) => ({
-      role: c.role,
-      englishTerm: c.englishTerm,
-      meshTerm: c.meshTerm ?? null,
-    })
+  const detectedPicConcepts = sanitizeDetectedPicConceptsForTelemetry(
+    strategy.concepts
   );
 
   const evaluatedStudies: OpenAlexEvaluatedStudyLog[] = [];
@@ -219,18 +459,13 @@ function buildClaimBackingTelemetry(synthesis: SynthesisResponsePayload) {
   };
 }
 
-async function getTelemetryDbClient(userId: string | null) {
+/**
+ * La escritura de telemetría se realiza exclusivamente desde el servidor
+ * utilizando service_role; nunca hace fallback al cliente autenticado normal.
+ */
+function getTelemetryDbClient(userId: string | null) {
   if (!userId) return null;
-
-  const admin = createSupabaseAdminClient();
-  if (admin) return admin;
-
-  if (!isSupabaseConfigured()) return null;
-  try {
-    return await createSupabaseServerClient();
-  } catch {
-    return null;
-  }
+  return createSupabaseAdminClient();
 }
 
 export interface SearchTelemetryInput {
@@ -255,12 +490,23 @@ export async function recordSearchTelemetrySafe(
     const userId = input.access.userId;
     if (!userId) return;
 
-    const db = await getTelemetryDbClient(userId);
+    const saltValidation = validateTelemetrySalt();
+    if (!saltValidation.valid) {
+      reportInvalidTelemetrySaltOnce(saltValidation.reason);
+      return;
+    }
+
+    const internalUserId = buildInternalUserId(userId);
+    const queryHash = hashQueryForTelemetry(input.question);
+    if (!internalUserId || !queryHash) {
+      return;
+    }
+
+    const db = getTelemetryDbClient(userId);
     if (!db) return;
 
     const actorRole =
       input.access.role === 'owner' ? 'owner' : 'participant';
-    const internalUserId = input.access.internalUserId ?? 'usr_unknown';
 
     const sourcesSummary = input.payload
       ? input.payload.audit.sources.map((s) => ({
@@ -274,6 +520,10 @@ export async function recordSearchTelemetrySafe(
             ? { errorMessage: sanitizeErrorForTelemetry(s.errorMessage) }
             : {}),
         }))
+      : null;
+
+    const queryRedacted = isRedactedQueryLoggingEnabled()
+      ? sanitizeClinicalQueryForTelemetry(input.question)
       : null;
 
     const { data: insertedEvent, error: insertError } = await db
@@ -291,8 +541,8 @@ export async function recordSearchTelemetrySafe(
         error_code: input.errorCode ?? null,
         error_message: sanitizeErrorForTelemetry(input.errorMessage),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
-        query_redacted: sanitizeClinicalQueryForTelemetry(input.question),
-        query_hash: hashQueryForTelemetry(input.question),
+        query_redacted: queryRedacted,
+        query_hash: queryHash,
         query_length: input.question.trim().length,
         filters_applied: input.filters ?? null,
         query_builder_mode: input.payload?.strategy.queryBuilderMode ?? null,
@@ -331,7 +581,15 @@ export async function recordSearchTelemetrySafe(
         exclusive_before_count: obs.exclusiveBeforeCount,
         exclusive_kept_count: obs.exclusiveKeptCount,
         exclusive_discarded_count: obs.exclusiveDiscardedCount,
-        detected_pic_concepts: obs.detectedPicConcepts,
+        detected_pic_concepts: sanitizeDetectedPicConceptsForTelemetry(
+          obs.detectedPicConcepts.map((c) => ({
+            originalTerm: c.englishTerm,
+            englishTerm: c.englishTerm,
+            ...(c.meshTerm ? { meshTerm: c.meshTerm } : {}),
+            synonyms: [],
+            role: c.role,
+          }))
+        ),
         evaluated_studies: obs.evaluatedStudies,
         discard_reasons_summary: obs.discardReasonsSummary,
       }));
@@ -382,12 +640,20 @@ export async function recordSynthesisTelemetrySafe(
     const userId = input.access.userId;
     if (!userId) return;
 
-    const db = await getTelemetryDbClient(userId);
+    const saltValidation = validateTelemetrySalt();
+    if (!saltValidation.valid) {
+      reportInvalidTelemetrySaltOnce(saltValidation.reason);
+      return;
+    }
+
+    const internalUserId = buildInternalUserId(userId);
+    if (!internalUserId) return;
+
+    const db = getTelemetryDbClient(userId);
     if (!db) return;
 
     const actorRole =
       input.access.role === 'owner' ? 'owner' : 'participant';
-    const internalUserId = input.access.internalUserId ?? 'usr_unknown';
 
     const { error } = await db.from('beta_telemetry_events').insert({
       event_type: 'synthesis',

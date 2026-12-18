@@ -6,15 +6,31 @@ export type BetaAccessDenialReason =
   | 'not_allowlisted'
   | 'owner_required'
   | 'validation_not_authorized'
-  | 'supabase_not_configured';
+  | 'supabase_not_configured'
+  | 'beta_unavailable';
 
 export interface BetaAllowlistConfig {
   closedBetaEnabled: boolean;
+  isProduction: boolean;
+  betaUnavailable: boolean;
   ownerEmails: string[];
   ownerUserIds: string[];
   invitedEmails: string[];
   validationAllowedEmails: string[];
   hasAnyAllowlistConfigured: boolean;
+}
+
+export function isProductionRuntime(): boolean {
+  if (
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'preview'
+  ) {
+    return true;
+  }
+  return (
+    process.env.NODE_ENV !== 'development' &&
+    process.env.NODE_ENV !== 'test'
+  );
 }
 
 export interface BetaAuthUserInput {
@@ -59,6 +75,8 @@ function parseIdList(raw: string | undefined): string[] {
 
 export function getBetaAllowlistConfig(): BetaAllowlistConfig {
   const closedBetaEnabled = process.env.CLOSED_BETA_ENABLED === 'true';
+  const isProduction = isProductionRuntime();
+  const betaUnavailable = isProduction && !closedBetaEnabled;
   const ownerEmails = parseEmailList(process.env.BETA_OWNER_EMAIL);
   const ownerUserIds = parseIdList(process.env.BETA_OWNER_USER_ID);
   const invitedEmails = parseEmailList(process.env.BETA_INVITED_EMAILS);
@@ -74,6 +92,8 @@ export function getBetaAllowlistConfig(): BetaAllowlistConfig {
 
   return {
     closedBetaEnabled,
+    isProduction,
+    betaUnavailable,
     ownerEmails,
     ownerUserIds,
     invitedEmails,
@@ -102,6 +122,18 @@ export function resolveBetaPolicy(
   user: BetaAuthUserInput | null | undefined,
   config: BetaAllowlistConfig = getBetaAllowlistConfig()
 ): BetaAccessPolicy {
+  if (config.betaUnavailable) {
+    return {
+      authenticated: Boolean(user && user.id),
+      userId: user?.id ?? null,
+      role: 'unauthorized',
+      allowedInApp: false,
+      canAccessValidation: false,
+      canAccessBetaAdmin: false,
+      reason: 'beta_unavailable',
+    };
+  }
+
   if (!user || !user.id) {
     return {
       authenticated: false,
@@ -121,6 +153,18 @@ export function resolveBetaPolicy(
       ? true
       : Boolean(user.email_confirmed_at);
 
+  if (user.email_confirmed_at === null && config.closedBetaEnabled) {
+    return {
+      authenticated: true,
+      userId: user.id,
+      role: 'unauthorized',
+      allowedInApp: false,
+      canAccessValidation: false,
+      canAccessBetaAdmin: false,
+      reason: 'unconfirmed_email',
+    };
+  }
+
   const isOwnerById = config.ownerUserIds.includes(normalizedId);
   const isOwnerByEmail = Boolean(
     normalizedEmail &&
@@ -137,18 +181,6 @@ export function resolveBetaPolicy(
       allowedInApp: true,
       canAccessValidation: true,
       canAccessBetaAdmin: true,
-    };
-  }
-
-  if (user.email_confirmed_at === null && config.closedBetaEnabled) {
-    return {
-      authenticated: true,
-      userId: user.id,
-      role: 'unauthorized',
-      allowedInApp: false,
-      canAccessValidation: false,
-      canAccessBetaAdmin: false,
-      reason: 'unconfirmed_email',
     };
   }
 

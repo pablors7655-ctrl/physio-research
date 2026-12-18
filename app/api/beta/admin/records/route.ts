@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { sanitizeErrorForTelemetry } from '@/lib/beta/telemetry';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const PurgeBetaRecordsSchema = z.object({
@@ -51,7 +52,9 @@ export async function DELETE(request: Request) {
 
   if (error) {
     return Response.json(
-      { error: `No se pudieron borrar los registros de beta: ${error.message}` },
+      {
+        error: `No se pudieron borrar los registros de beta: ${sanitizeErrorForTelemetry(error.message) ?? 'error interno'}`,
+      },
       { status: 500 }
     );
   }

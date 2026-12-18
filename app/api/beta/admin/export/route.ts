@@ -6,6 +6,7 @@ import {
   rowsToSafeCsv,
 } from '@/lib/beta/admin';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { sanitizeErrorForTelemetry } from '@/lib/beta/telemetry';
 import { createSupabaseAdminClient } from '@/lib/supabase/server';
 
 const ExportParamsSchema = BetaAdminQuerySchema.extend({
@@ -47,7 +48,9 @@ export async function GET(request: NextRequest) {
   const result = await queryBetaAdminData(admin, filters);
   if (!result.ok) {
     return Response.json(
-      { error: `Error al exportar datos de beta: ${result.error}` },
+      {
+        error: `Error al exportar datos de beta: ${sanitizeErrorForTelemetry(result.error) ?? 'error interno'}`,
+      },
       { status: 500 }
     );
   }

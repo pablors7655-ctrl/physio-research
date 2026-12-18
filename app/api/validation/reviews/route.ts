@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { requireBetaApiAccess } from '@/lib/beta/auth';
+import { buildSanitizedServerErrorResponse } from '@/lib/beta/telemetry';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
@@ -58,6 +60,7 @@ function mapReviewRow(row: RawReviewRow): PersistedHumanReview {
 }
 
 export async function GET(request: NextRequest) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireValidationAccess: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -111,10 +114,14 @@ export async function GET(request: NextRequest) {
 
   const { data, error } = await query.order('case_id', { ascending: true });
   if (error) {
-    return Response.json(
-      { error: `Error al cargar revisiones clínicas: ${error.message}` },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'ValidationReviews.GET',
+      correlationId,
+      error,
+      publicMessage:
+        'No se pudieron cargar las revisiones clínicas en este momento.',
+      code: 'VALIDATION_REVIEWS_LOAD_FAILED',
+    });
   }
 
   return Response.json({
@@ -123,6 +130,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: Request) {
+  const correlationId = randomUUID();
   const betaGuard = await requireBetaApiAccess({ requireValidationAccess: true });
   if (!betaGuard.ok) return betaGuard.response;
 
@@ -193,10 +201,14 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   if (lookupError) {
-    return Response.json(
-      { error: `Error al verificar revisión existente: ${lookupError.message}` },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'ValidationReviews.POST.lookup',
+      correlationId,
+      error: lookupError,
+      publicMessage:
+        'No se pudo verificar la revisión clínica en este momento.',
+      code: 'VALIDATION_REVIEW_LOOKUP_FAILED',
+    });
   }
 
   const previousStatus =
@@ -242,12 +254,14 @@ export async function POST(request: Request) {
     .single();
 
   if (upsertError || !savedRow) {
-    return Response.json(
-      {
-        error: `No se pudo guardar la revisión clínica: ${upsertError?.message ?? 'error desconocido'}`,
-      },
-      { status: 500 }
-    );
+    return buildSanitizedServerErrorResponse({
+      scope: 'ValidationReviews.POST.upsert',
+      correlationId,
+      error: upsertError ?? 'error desconocido',
+      publicMessage:
+        'No se pudo guardar la revisión clínica en este momento.',
+      code: 'VALIDATION_REVIEW_SAVE_FAILED',
+    });
   }
 
   return Response.json(

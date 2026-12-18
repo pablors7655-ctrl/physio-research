@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { AuthSheet } from '@/components/physio/auth-sheet';
 import { Badge } from '@/components/ui/badge';
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { performClientSignOut } from '@/lib/supabase/sign-out';
 import type { FullTextProvenance } from '@/lib/types';
 import type { ValidationCaseReport } from '@/lib/validation/evaluator';
 import {
@@ -72,6 +74,7 @@ import {
 
 interface HumanValidationPanelProps {
   supabaseConfigured: boolean;
+  closedBetaEnabled?: boolean;
 }
 
 function getStatusBadge(status: HumanReviewStatus) {
@@ -167,7 +170,9 @@ function getOaProvenanceBadge(prov?: FullTextProvenance): {
 
 export function HumanValidationPanel({
   supabaseConfigured,
+  closedBetaEnabled = true,
 }: HumanValidationPanelProps) {
+  const router = useRouter();
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
 
@@ -319,6 +324,34 @@ export function HumanValidationPanel({
     }
   }, [hydrateDraftFromReview, selectedCaseId, supabaseConfigured]);
 
+  const clearValidationClientState = useCallback(() => {
+    setUserEmail(null);
+    setAuthOpen(false);
+    setBenchmarkVersion('phase6_1');
+    setSourceFile(null);
+    setCases([]);
+    setReviewsByCaseId({});
+    setLoading(false);
+    setLoadError(null);
+    setSelectedCaseId('Q01');
+    setHighlightedClaimId(null);
+    setAutoChecksOpen(false);
+    setReviewStatus('pending_human_review');
+    setRubricDimensions(buildDefaultRubricDimensions());
+    setErrorTags([]);
+    setReviewerNotes('');
+    setCorrectionRecommendation('');
+    setNewErrorType('cita_inexistente');
+    setNewErrorSeverity('moderate');
+    setNewErrorDetail('');
+    setNewErrorRecommendation('');
+    setNewErrorClaimId('');
+    setNewErrorStudyId('');
+    setSaving(false);
+    setSaveMessage(null);
+    setSaveError(null);
+  }, []);
+
   useEffect(() => {
     if (!supabaseConfigured) return;
     const supabase = createSupabaseBrowserClient();
@@ -333,7 +366,11 @@ export function HumanValidationPanel({
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        clearValidationClientState();
+        return;
+      }
       const email = session?.user?.email ?? null;
       setUserEmail(email);
       if (email) {
@@ -345,7 +382,7 @@ export function HumanValidationPanel({
     });
 
     return () => subscription.unsubscribe();
-  }, [loadValidationWorkspace, supabaseConfigured]);
+  }, [loadValidationWorkspace, supabaseConfigured, clearValidationClientState]);
 
   const handleSelectCase = (caseId: string) => {
     setSelectedCaseId(caseId);
@@ -356,11 +393,19 @@ export function HumanValidationPanel({
   };
 
   const handleSignOut = async () => {
+    if (!supabaseConfigured) return;
     const supabase = createSupabaseBrowserClient();
-    await supabase.auth.signOut();
-    setUserEmail(null);
-    setCases([]);
-    setReviewsByCaseId({});
+    const signOutResult = await performClientSignOut({
+      supabase,
+      router,
+      onCleared: clearValidationClientState,
+    });
+    if (!signOutResult.ok) {
+      setLoadError(
+        signOutResult.errorMessage ??
+          'No se pudo cerrar la sesión en este momento. Inténtalo de nuevo.'
+      );
+    }
   };
 
   const updateDimensionRating = (
@@ -1792,6 +1837,7 @@ export function HumanValidationPanel({
         open={authOpen}
         onOpenChange={setAuthOpen}
         supabaseConfigured={supabaseConfigured}
+        closedBetaEnabled={closedBetaEnabled}
         onAuthenticated={() => void loadValidationWorkspace()}
       />
     </div>

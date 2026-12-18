@@ -2,7 +2,6 @@ import type { EmailOtpType } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import {
   getBetaAllowlistConfig,
-  isClosedBetaEnabled,
   resolveBetaPolicy,
 } from '@/lib/beta/allowlist';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
@@ -31,6 +30,11 @@ export async function GET(request: Request) {
   const tokenHash = searchParams.get('token_hash');
   const rawType = searchParams.get('type');
   const next = sanitizeNextPath(searchParams.get('next'));
+  const allowlistConfig = getBetaAllowlistConfig();
+
+  if (allowlistConfig.betaUnavailable) {
+    return NextResponse.redirect(`${origin}/?beta_error=unavailable`);
+  }
 
   if (!isSupabaseConfigured()) {
     return NextResponse.redirect(`${origin}/`);
@@ -54,19 +58,22 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/?beta_error=auth_failed`);
   }
 
-  if (isClosedBetaEnabled()) {
+  if (allowlistConfig.closedBetaEnabled) {
     const {
       data: { user },
+      error: userError,
     } = await supabase.auth.getUser();
+    if (userError || !user) {
+      await supabase.auth.signOut();
+      return NextResponse.redirect(`${origin}/?beta_error=auth_failed`);
+    }
     const policy = resolveBetaPolicy(
-      user
-        ? {
-            id: user.id,
-            email: user.email ?? null,
-            email_confirmed_at: user.email_confirmed_at ?? null,
-          }
-        : null,
-      getBetaAllowlistConfig()
+      {
+        id: user.id,
+        email: user.email ?? null,
+        email_confirmed_at: user.email_confirmed_at ?? null,
+      },
+      allowlistConfig
     );
 
     if (!policy.allowedInApp) {

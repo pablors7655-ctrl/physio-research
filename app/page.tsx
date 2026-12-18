@@ -4,7 +4,7 @@ import { ClosedBetaGate } from '@/components/physio/closed-beta-gate';
 import { PhysioSearchWorkbench } from '@/components/physio/physio-search-workbench';
 import { getBetaAccessContext } from '@/lib/beta/auth';
 
-async function HomeContent({
+export async function HomeContent({
   searchParams,
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -19,7 +19,7 @@ async function HomeContent({
     ? betaErrorParam[0]
     : (betaErrorParam ?? null);
 
-  if (access.closedBetaEnabled && !access.allowedInApp) {
+  if (!access.allowedInApp || access.betaUnavailable) {
     return (
       <ClosedBetaGate
         supabaseConfigured={access.supabaseConfigured}
@@ -35,6 +35,7 @@ async function HomeContent({
       supabaseConfigured={access.supabaseConfigured}
       canAccessValidation={access.canAccessValidation}
       canAccessBetaAdmin={access.canAccessBetaAdmin}
+      closedBetaEnabled={access.closedBetaEnabled}
     />
   );
 }

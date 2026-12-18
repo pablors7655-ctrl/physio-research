@@ -11,10 +11,17 @@ export async function ValidationPageContent() {
   const access = await getBetaAccessContext();
 
   if (
-    (access.closedBetaEnabled || !access.canAccessValidation) &&
-    access.supabaseConfigured
+    access.betaUnavailable ||
+    access.closedBetaEnabled ||
+    !access.canAccessValidation
   ) {
-    if (!access.authenticated || !access.allowedInApp || !access.canAccessValidation) {
+    if (
+      access.betaUnavailable ||
+      !access.supabaseConfigured ||
+      !access.authenticated ||
+      !access.allowedInApp ||
+      !access.canAccessValidation
+    ) {
       return (
         <main className="flex min-h-screen items-center justify-center bg-[#F7F8F9] px-4 py-12">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
@@ -37,7 +44,12 @@ export async function ValidationPageContent() {
     }
   }
 
-  return <HumanValidationPanel supabaseConfigured={access.supabaseConfigured} />;
+  return (
+    <HumanValidationPanel
+      supabaseConfigured={access.supabaseConfigured}
+      closedBetaEnabled={access.closedBetaEnabled}
+    />
+  );
 }
 
 export default function ValidationPage() {

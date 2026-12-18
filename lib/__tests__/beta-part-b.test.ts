@@ -21,6 +21,7 @@ const ENV_KEYS = [
   'BETA_OWNER_USER_ID',
   'BETA_INVITED_EMAILS',
   'BETA_VALIDATION_ALLOWED_EMAILS',
+  'BETA_TELEMETRY_SALT',
   'SUPABASE_SERVICE_ROLE_KEY',
   'NEXT_PUBLIC_SUPABASE_URL',
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
@@ -173,6 +174,8 @@ describe('Beta Cerrada Bloque B — Privacidad, Feedback UI, /beta-admin y Aisla
     process.env.CLOSED_BETA_ENABLED = 'true';
     process.env.BETA_OWNER_EMAIL = 'owner@clinica.es';
     process.env.BETA_INVITED_EMAILS = 'fisio1@clinica.es,fisio2@clinica.es';
+    process.env.BETA_TELEMETRY_SALT =
+      'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'dummy-service-role';
 
     const searchIdA = saveServerSearchSession(makeSearchPayload(), {}, null, 'uid-guest-1');
@@ -215,6 +218,20 @@ describe('Beta Cerrada Bloque B — Privacidad, Feedback UI, /beta-admin y Aisla
                 ),
                 error: null,
               }),
+            };
+            return chain;
+          }
+          return {};
+        },
+      }),
+      createSupabaseAdminClient: () => ({
+        rpc: async () => ({
+          data: [{ allowed: true, remaining: 19, retry_after_seconds: 60 }],
+          error: null,
+        }),
+        from: (table: string) => {
+          if (table === 'beta_feedback') {
+            return {
               insert: (row: Record<string, unknown>) => ({
                 select: () => ({
                   single: async () => {
@@ -230,17 +247,7 @@ describe('Beta Cerrada Bloque B — Privacidad, Feedback UI, /beta-admin y Aisla
                 }),
               }),
             };
-            return chain;
           }
-          return {};
-        },
-      }),
-      createSupabaseAdminClient: () => ({
-        rpc: async () => ({
-          data: [{ allowed: true, remaining: 19, retry_after_seconds: 60 }],
-          error: null,
-        }),
-        from: (table: string) => {
           if (table === 'beta_telemetry_events') {
             return {
               insert: (row: Record<string, unknown>) => {

@@ -2,7 +2,6 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   getBetaAllowlistConfig,
-  isClosedBetaEnabled,
   resolveBetaPolicy,
   type BetaAccessPolicy,
 } from '@/lib/beta/allowlist';
@@ -12,7 +11,29 @@ export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const config = getSupabaseConfig();
   const allowlistConfig = getBetaAllowlistConfig();
-  const closedBeta = isClosedBetaEnabled();
+  const closedBeta = allowlistConfig.closedBetaEnabled;
+
+  if (allowlistConfig.betaUnavailable) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        {
+          error: 'El acceso a PhysioResearch no está disponible en este momento.',
+          code: 'ACCESS_UNAVAILABLE',
+        },
+        { status: 503 }
+      );
+    }
+    if (pathname !== '/') {
+      return new NextResponse(
+        'El acceso a PhysioResearch no está disponible en este momento.',
+        {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        }
+      );
+    }
+    return NextResponse.next({ request });
+  }
 
   const isBetaAdminPage =
     pathname === '/beta-admin' || pathname.startsWith('/beta-admin/');
@@ -20,7 +41,7 @@ export async function proxy(request: NextRequest) {
   const isValidationPage =
     pathname === '/validation' || pathname.startsWith('/validation/');
   const isValidationApi = pathname.startsWith('/api/validation');
-  const isPublicAuthApi = pathname.startsWith('/api/auth/');
+  const isPublicAuthApi = pathname === '/api/auth/magic-link';
   const isProtectedApi = pathname.startsWith('/api/') && !isPublicAuthApi;
 
   if (!config) {

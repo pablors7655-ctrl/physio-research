@@ -157,50 +157,27 @@ revoke all on public.beta_telemetry_events from public, anon, authenticated;
 revoke all on public.beta_openalex_filter_logs from public, anon, authenticated;
 revoke all on public.beta_feedback from public, anon, authenticated;
 
--- Participantes solo pueden insertar eventos técnicos propios (vía servidor);
--- nunca leer analítica global ni registros de otros usuarios.
--- El propietario consulta los registros globales únicamente vía servidor autorizado (service_role).
+-- Las tablas de telemetría y logs OpenAlex no tienen políticas ni privilegios
+-- para anon/authenticated: lectura y escritura exclusivamente desde servidor (service_role).
 drop policy if exists "beta_telemetry_events_insert_own" on public.beta_telemetry_events;
-create policy "beta_telemetry_events_insert_own"
-  on public.beta_telemetry_events for insert
-  to authenticated
-  with check ((select auth.uid()) = user_id);
-
 drop policy if exists "beta_openalex_filter_logs_insert_own" on public.beta_openalex_filter_logs;
-create policy "beta_openalex_filter_logs_insert_own"
-  on public.beta_openalex_filter_logs for insert
-  to authenticated
-  with check ((select auth.uid()) = user_id);
 
--- Feedback: cada usuario solo accede/gestiona su propio feedback
+-- Feedback: inserción, actualización y borrado exclusivamente desde servidor (service_role).
+-- Solo se mantiene SELECT propio para usuarios autenticados.
+drop policy if exists "beta_feedback_insert_own" on public.beta_feedback;
+drop policy if exists "beta_feedback_update_own" on public.beta_feedback;
+drop policy if exists "beta_feedback_delete_own" on public.beta_feedback;
 drop policy if exists "beta_feedback_select_own" on public.beta_feedback;
 create policy "beta_feedback_select_own"
   on public.beta_feedback for select
   to authenticated
   using ((select auth.uid()) = user_id);
 
-drop policy if exists "beta_feedback_insert_own" on public.beta_feedback;
-create policy "beta_feedback_insert_own"
-  on public.beta_feedback for insert
-  to authenticated
-  with check ((select auth.uid()) = user_id);
+grant select on public.beta_feedback to authenticated;
 
-drop policy if exists "beta_feedback_update_own" on public.beta_feedback;
-create policy "beta_feedback_update_own"
-  on public.beta_feedback for update
-  to authenticated
-  using ((select auth.uid()) = user_id)
-  with check ((select auth.uid()) = user_id);
-
-drop policy if exists "beta_feedback_delete_own" on public.beta_feedback;
-create policy "beta_feedback_delete_own"
-  on public.beta_feedback for delete
-  to authenticated
-  using ((select auth.uid()) = user_id);
-
-grant insert on public.beta_telemetry_events to authenticated;
-grant insert on public.beta_openalex_filter_logs to authenticated;
-grant select, insert, update, delete on public.beta_feedback to authenticated;
+grant select, insert, update, delete on public.beta_telemetry_events to service_role;
+grant select, insert, update, delete on public.beta_openalex_filter_logs to service_role;
+grant select, insert, update, delete on public.beta_feedback to service_role;
 
 -- -----------------------------------------------------------------------------
 -- 5. Función de limpieza controlada de registros de beta (solo service_role)
@@ -222,20 +199,20 @@ declare
   v_deleted_events bigint := 0;
   v_deleted_feedback bigint := 0;
 begin
-  if p_scope not in ('all', 'telemetry', 'feedback') then
-    raise exception 'Ámbito de borrado inválido: %', p_scope;
+  if p_scope is null or p_scope not in ('all', 'telemetry', 'feedback') then
+    raise exception 'Ámbito de borrado inválido: %', coalesce(p_scope, '<null>');
   end if;
 
   if p_scope in ('all', 'telemetry') then
-    delete from public.beta_openalex_filter_logs;
+    delete from public.beta_openalex_filter_logs where true;
     get diagnostics v_deleted_openalex = row_count;
 
-    delete from public.beta_telemetry_events;
+    delete from public.beta_telemetry_events where true;
     get diagnostics v_deleted_events = row_count;
   end if;
 
   if p_scope in ('all', 'feedback') then
-    delete from public.beta_feedback;
+    delete from public.beta_feedback where true;
     get diagnostics v_deleted_feedback = row_count;
   end if;
 
