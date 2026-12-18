@@ -28,6 +28,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createServerClient } from '@supabase/ssr';
 import { createClient } from '@supabase/supabase-js';
 
 function loadEnvLocal() {
@@ -106,15 +107,34 @@ if (!hasFixedUsers && !serviceRoleKey) {
   process.exit(2);
 }
 
-function buildSupabaseAuthCookieHeader(projectUrl, accessToken, refreshToken) {
-  const ref = new URL(projectUrl).hostname.split('.')[0];
-  const sessionPayload = JSON.stringify({
-    access_token: accessToken,
-    refresh_token: refreshToken,
-    token_type: 'bearer',
+async function signInWithSsrCookies(projectUrl, anonKey, email, password) {
+  const cookieMap = new Map();
+  const ssrClient = createServerClient(projectUrl, anonKey, {
+    cookies: {
+      getAll() {
+        return Array.from(cookieMap.entries()).map(([name, value]) => ({
+          name,
+          value,
+        }));
+      },
+      setAll(cookiesToSet) {
+        for (const { name, value, options } of cookiesToSet) {
+          if (!value || options?.maxAge === 0) {
+            cookieMap.delete(name);
+          } else {
+            cookieMap.set(name, value);
+          }
+        }
+      },
+    },
   });
-  const encoded = Buffer.from(sessionPayload, 'utf8').toString('base64url');
-  return `sb-${ref}-auth-token=base64-${encoded}`;
+
+  const signRes = await ssrClient.auth.signInWithPassword({ email, password });
+  const cookieHeader = Array.from(cookieMap.entries())
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+
+  return { signRes, cookieHeader };
 }
 
 async function main() {
@@ -127,24 +147,31 @@ async function main() {
   // 1. Verificar RPC atómica si existe service_role
   if (admin) {
     const tmpBucket = `__e2e_cli_${Date.now()}`;
-    const c1 = await admin.rpc('consume_api_rate_limit', {
-      p_bucket_key: tmpBucket,
-      p_limit: 1,
-      p_window_ms: 60000,
-    });
-    const c2 = await admin.rpc('consume_api_rate_limit', {
-      p_bucket_key: tmpBucket,
-      p_limit: 1,
-      p_window_ms: 60000,
-    });
-    await admin.from('api_rate_limits').delete().eq('bucket_key', tmpBucket);
+    try {
+      const c1 = await admin.rpc('consume_api_rate_limit', {
+        p_bucket_key: tmpBucket,
+        p_limit: 1,
+        p_window_ms: 60000,
+      });
+      const c2 = await admin.rpc('consume_api_rate_limit', {
+        p_bucket_key: tmpBucket,
+        p_limit: 1,
+        p_window_ms: 60000,
+      });
 
-    const row1 = Array.isArray(c1.data) ? c1.data[0] : c1.data;
-    const row2 = Array.isArray(c2.data) ? c2.data[0] : c2.data;
-    if (c1.error || c2.error || !row1?.allowed || row2?.allowed !== false) {
-      throw new Error('Fallo en verificación de RPC consume_api_rate_limit');
+      const row1 = Array.isArray(c1.data) ? c1.data[0] : c1.data;
+      const row2 = Array.isArray(c2.data) ? c2.data[0] : c2.data;
+      if (c1.error || c2.error || !row1?.allowed || row2?.allowed !== false) {
+        throw new Error('Fallo en verificación de RPC consume_api_rate_limit');
+      }
+      report.steps.atomicRateLimitRpc = 'passed';
+    } finally {
+      try {
+        await admin.from('api_rate_limits').delete().eq('bucket_key', tmpBucket);
+      } catch {
+        // Ignorar errores de limpieza de bucket temporal
+      }
     }
-    report.steps.atomicRateLimitRpc = 'passed';
   } else {
     report.steps.atomicRateLimitRpc = 'blocked_missing_service_role_key';
   }
@@ -166,11 +193,8 @@ async function main() {
   }
 
   // 3. Autenticación real (usuarios fijos o temporales con service_role)
-  const anon = createClient(supabaseUrl, supabaseAnonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   const tempUserIds = [];
+  let clientA = null;
   let credA = { email: userAEmail, password: userAPassword };
   let credB = { email: userBEmail, password: userBPassword };
 
@@ -190,48 +214,61 @@ async function main() {
         password: credA.password,
         email_confirm: true,
       });
+      if (uA.data?.user?.id) {
+        tempUserIds.push(uA.data.user.id);
+      }
       const uB = await admin.auth.admin.createUser({
         email: credB.email,
         password: credB.password,
         email_confirm: true,
       });
-      if (uA.error || !uA.data.user || uB.error || !uB.data.user) {
+      if (uB.data?.user?.id) {
+        tempUserIds.push(uB.data.user.id);
+      }
+      if (uA.error || !uA.data?.user || uB.error || !uB.data?.user) {
         throw new Error('No se pudieron crear usuarios temporales E2E confirmados.');
       }
-      tempUserIds.push(uA.data.user.id, uB.data.user.id);
     }
 
-    const signA = await anon.auth.signInWithPassword({
-      email: credA.email,
-      password: credA.password,
-    });
-    const signB = await anon.auth.signInWithPassword({
-      email: credB.email,
-      password: credB.password,
-    });
+    const { signRes: signA, cookieHeader: cookieA } = await signInWithSsrCookies(
+      supabaseUrl,
+      supabaseAnonKey,
+      credA.email,
+      credA.password
+    );
+    const { signRes: signB, cookieHeader: cookieB } = await signInWithSsrCookies(
+      supabaseUrl,
+      supabaseAnonKey,
+      credB.email,
+      credB.password
+    );
 
-    if (signA.error || !signA.data.session || !signA.data.user?.email_confirmed_at) {
+    if (
+      signA.error ||
+      !signA.data.session ||
+      !signA.data.user?.email_confirmed_at ||
+      !cookieA
+    ) {
       throw new Error(
         `Usuario A no verificado o credenciales inválidas (${signA.error?.message ?? 'sin email_confirmed_at'}).`
       );
     }
-    if (signB.error || !signB.data.session || !signB.data.user?.email_confirmed_at) {
+    if (
+      signB.error ||
+      !signB.data.session ||
+      !signB.data.user?.email_confirmed_at ||
+      !cookieB
+    ) {
       throw new Error(
         `Usuario B no verificado o credenciales inválidas (${signB.error?.message ?? 'sin email_confirmed_at'}).`
       );
     }
     report.steps.userAuthAndEmailConfirmation = 'passed';
 
-    const cookieA = buildSupabaseAuthCookieHeader(
-      supabaseUrl,
-      signA.data.session.access_token,
-      signA.data.session.refresh_token
-    );
-    const cookieB = buildSupabaseAuthCookieHeader(
-      supabaseUrl,
-      signB.data.session.access_token,
-      signB.data.session.refresh_token
-    );
+    clientA = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${signA.data.session.access_token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
 
     const valPage = await fetch(`${baseUrl}/validation`, {
       headers: { Cookie: cookieA },
@@ -242,9 +279,11 @@ async function main() {
     const casesRes = await fetch(`${baseUrl}/api/validation/cases`, {
       headers: { Cookie: cookieA },
     });
-    const casesJson = await casesRes.json();
+    const casesJson = await casesRes.json().catch(() => ({}));
     if (!casesRes.ok || !Array.isArray(casesJson.cases) || casesJson.cases.length !== 20) {
-      throw new Error(`GET /api/validation/cases no devolvió 20 casos`);
+      throw new Error(
+        `GET /api/validation/cases falló (HTTP ${casesRes.status}, casos=${Array.isArray(casesJson.cases) ? casesJson.cases.length : 'N/A'}, error=${casesJson.error ?? 'ninguno'})`
+      );
     }
     report.steps.casesLoaded20 = 'passed';
 
@@ -319,31 +358,62 @@ async function main() {
     }
     report.steps.userIsolation = 'passed';
 
-    // Limpiar revisión temporal E2E usando el propio cliente autenticado de A o admin
-    const clientA = createClient(supabaseUrl, supabaseAnonKey, {
-      global: { headers: { Authorization: `Bearer ${signA.data.session.access_token}` } },
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    await clientA
-      .from('clinical_validation_reviews')
-      .delete()
-      .eq('benchmark_version', '__e2e_tmp__');
-
     report.status = serviceRoleKey ? 'passed' : 'partial';
-    console.log(JSON.stringify(report, null, 2));
-    process.exit(serviceRoleKey ? 0 : 2);
   } finally {
+    const cleanupErrors = [];
+    let tempUsersDeleted = 0;
+
     if (admin) {
+      const { error: reviewCleanupErr } = await admin
+        .from('clinical_validation_reviews')
+        .delete()
+        .eq('benchmark_version', '__e2e_tmp__');
+      if (reviewCleanupErr) {
+        cleanupErrors.push(`reviews: ${reviewCleanupErr.message}`);
+      }
+
       for (const uid of tempUserIds) {
-        await admin.auth.admin.deleteUser(uid).catch(() => undefined);
+        try {
+          const { error: deleteErr } = await admin.auth.admin.deleteUser(uid);
+          if (deleteErr) {
+            cleanupErrors.push(`deleteUser(${uid}): ${deleteErr.message}`);
+          } else {
+            tempUsersDeleted += 1;
+          }
+        } catch (err) {
+          cleanupErrors.push(
+            `deleteUser(${uid}): ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    } else if (clientA) {
+      const { error: reviewCleanupErr } = await clientA
+        .from('clinical_validation_reviews')
+        .delete()
+        .eq('benchmark_version', '__e2e_tmp__');
+      if (reviewCleanupErr) {
+        cleanupErrors.push(`reviews: ${reviewCleanupErr.message}`);
       }
     }
+
+    report.cleanup = {
+      tempUsersCreated: tempUserIds.length,
+      tempUsersDeleted,
+      cleanupErrors,
+    };
   }
+
+  console.log(JSON.stringify(report, null, 2));
+  return serviceRoleKey ? 0 : 2;
 }
 
-main().catch((err) => {
-  report.status = 'failed';
-  report.error = err instanceof Error ? err.message : String(err);
-  console.error(JSON.stringify(report, null, 2));
-  process.exit(1);
-});
+main()
+  .then((exitCode) => {
+    process.exit(exitCode);
+  })
+  .catch((err) => {
+    report.status = 'failed';
+    report.error = err instanceof Error ? err.message : String(err);
+    console.error(JSON.stringify(report, null, 2));
+    process.exit(1);
+  });
