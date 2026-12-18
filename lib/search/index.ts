@@ -9,7 +9,10 @@ import {
   buildControlledRepairStrategy,
   buildQueriesFromConcepts,
 } from '@/lib/search/query-repair';
-import { rankRetrievedStudies } from '@/lib/search/ranking';
+import {
+  filterIrrelevantOpenAlexOnlyStudies,
+  rankRetrievedStudies,
+} from '@/lib/search/ranking';
 import type {
   ClinicalSearchStrategy,
   NormalizedStudy,
@@ -22,7 +25,11 @@ import type {
 export { buildClinicalSearchStrategy } from '@/lib/search/strategy';
 export { deduplicateRecords } from '@/lib/search/deduplicate';
 export { prepareClinicalSearchStrategy } from '@/lib/search/gemini-translator';
-export { rankRetrievedStudies } from '@/lib/search/ranking';
+export {
+  evaluateOpenAlexOnlyRelevance,
+  filterIrrelevantOpenAlexOnlyStudies,
+  rankRetrievedStudies,
+} from '@/lib/search/ranking';
 export {
   assessRetrievalQuality,
   buildControlledRepairStrategy,
@@ -196,6 +203,7 @@ function finalizeStudies(
     );
   }
 
+  studies = filterIrrelevantOpenAlexOnlyStudies(studies, strategy);
   studies = rankRetrievedStudies(studies, strategy);
   return { studies, deduplicationAudit };
 }

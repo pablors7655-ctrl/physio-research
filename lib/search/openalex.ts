@@ -128,7 +128,55 @@ function mapOpenAlexPublicationTypes(
   return types;
 }
 
-export function buildOpenAlexFilterString(filters: SearchFilters): string {
+const OPENALEX_QUERY_CONNECTORS = new Set([
+  'a',
+  'an',
+  'and',
+  'or',
+  'the',
+  'of',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'with',
+  'from',
+  'by',
+  'into',
+  'than',
+  'between',
+  'against',
+  'versus',
+  'vs',
+  'compared',
+  'comparing',
+]);
+
+/**
+ * Sanitiza la consulta para incrustarla en `title_and_abstract.search:...`
+ * eliminando caracteres reservados de la sintaxis `filter=` de OpenAlex
+ * (comas, dos puntos, pipes, paréntesis, corchetes y comillas) y conectores
+ * gramaticales (p. ej. "versus", "for", "and") que actuarían como AND literales.
+ */
+export function sanitizeOpenAlexFilterQuery(rawQuery: string): string {
+  const cleaned = rawQuery
+    .replace(/[,:|;()[\]"]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const contentTokens = cleaned
+    .split(' ')
+    .filter((token) => !OPENALEX_QUERY_CONNECTORS.has(token.toLowerCase()));
+
+  return (contentTokens.length > 0 ? contentTokens.join(' ') : cleaned).trim();
+}
+
+export function buildOpenAlexFilterString(
+  filters: SearchFilters,
+  titleAndAbstractQuery?: string
+): string {
   const parts: string[] = [];
 
   if (filters.studyTypes.includes('systematic_review') && filters.studyTypes.length === 1) {
@@ -145,6 +193,13 @@ export function buildOpenAlexFilterString(filters: SearchFilters): string {
 
   if (filters.openAccessOnly) {
     parts.push('is_oa:true');
+  }
+
+  if (titleAndAbstractQuery) {
+    const sanitized = sanitizeOpenAlexFilterQuery(titleAndAbstractQuery);
+    if (sanitized) {
+      parts.push(`title_and_abstract.search:${sanitized}`);
+    }
   }
 
   return parts.join(',');
@@ -289,7 +344,7 @@ export async function searchOpenAlex(
   maxResults = 10,
   options?: OpenAlexSearchOptions
 ): Promise<OpenAlexSearchResult> {
-  const cleanQuery = query.trim();
+  const cleanQuery = sanitizeOpenAlexFilterQuery(query);
   if (!cleanQuery) {
     return { records: [], totalFound: 0, attempts: 0 };
   }
@@ -317,10 +372,9 @@ export async function searchOpenAlex(
   );
 
   const params = new URLSearchParams({
-    search: cleanQuery,
     'per-page': String(maxResults),
     mailto: OPENALEX_MAILTO,
-    filter: buildOpenAlexFilterString(filters),
+    filter: buildOpenAlexFilterString(filters, cleanQuery),
     select:
       'id,doi,ids,title,publication_year,type,cited_by_count,open_access,primary_location,authorships,abstract_inverted_index',
   });
