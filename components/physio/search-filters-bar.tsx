@@ -133,119 +133,110 @@ export function SearchFiltersBar({
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {/* Tipos de estudio */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
-            <Filter className="size-3.5 text-teal-700" />
-            Tipo de estudio:
-          </span>
-          {STUDY_TYPE_OPTIONS.map((option) => {
-            const active = filters.studyTypes.includes(option.value);
-            return (
-              <Button
-                key={option.value}
-                type="button"
-                size="sm"
-                variant={active ? 'default' : 'outline'}
-                disabled={disabled}
-                onClick={() => toggleStudyType(option.value)}
-                className={
-                  active
-                    ? 'bg-teal-700 text-white hover:bg-teal-800 border-teal-700'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }
-              >
-                {option.label}
-              </Button>
-            );
-          })}
-        </div>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+      {/* Tipos de estudio */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-0.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+          <Filter className="size-3.5 text-[#0F5E59]" />
+          Diseño:
+        </span>
+        {STUDY_TYPE_OPTIONS.map((option) => {
+          const active = filters.studyTypes.includes(option.value);
+          return (
+            <Button
+              key={option.value}
+              type="button"
+              size="xs"
+              variant={active ? 'default' : 'outline'}
+              disabled={disabled}
+              onClick={() => toggleStudyType(option.value)}
+              className={
+                active
+                  ? 'h-7 border-[#0F5E59] bg-[#0F5E59] px-2.5 text-xs text-white hover:bg-[#0B4A46]'
+                  : 'h-7 border-slate-200 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+              }
+            >
+              {option.label}
+            </Button>
+          );
+        })}
+      </div>
 
-        {/* Limpiar filtros */}
-        {hasActiveFilters && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={disabled}
-            onClick={resetFilters}
-            className="text-slate-500 hover:text-slate-800"
-          >
-            <RotateCcw className="size-3" />
-            Limpiar filtros
-          </Button>
+      <span
+        className="hidden h-5 w-px bg-slate-200 lg:inline-block"
+        aria-hidden="true"
+      />
+
+      {/* Rango de años */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-slate-500">Periodo:</span>
+        <Select
+          value={yearPreset}
+          onValueChange={handlePresetChange}
+          disabled={disabled}
+        >
+          <SelectTrigger className="h-7 w-[166px] border-slate-200 bg-white text-xs text-slate-700">
+            <SelectValue>{YEAR_PRESET_LABELS[yearPreset]}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="any">Cualquier año</SelectItem>
+            <SelectItem value="5y">Últimos 5 años</SelectItem>
+            <SelectItem value="10y">Últimos 10 años</SelectItem>
+            <SelectItem value="custom">Rango personalizado</SelectItem>
+          </SelectContent>
+        </Select>
+
+        {yearPreset === 'custom' && (
+          <div className="flex items-center gap-1.5">
+            <Input
+              type="number"
+              aria-label="Año desde"
+              placeholder="Desde"
+              min={1950}
+              max={2100}
+              disabled={disabled}
+              value={customFromDraft}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCustomFromDraft(val);
+                if (val === '' || /^\d{4}$/.test(val)) {
+                  commitCustomYears(val, customToDraft);
+                }
+              }}
+              onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
+              className="h-7 w-20 border-slate-200 text-xs"
+            />
+            <span className="text-xs text-slate-400">—</span>
+            <Input
+              type="number"
+              aria-label="Año hasta"
+              placeholder="Hasta"
+              min={1950}
+              max={2100}
+              disabled={disabled}
+              value={customToDraft}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCustomToDraft(val);
+                if (val === '' || /^\d{4}$/.test(val)) {
+                  commitCustomYears(customFromDraft, val);
+                }
+              }}
+              onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
+              className="h-7 w-20 border-slate-200 text-xs"
+            />
+          </div>
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 pt-3">
-        {/* Rango de años */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-slate-600">
-            Rango de años:
-          </span>
-          <Select
-            value={yearPreset}
-            onValueChange={handlePresetChange}
-            disabled={disabled}
-          >
-            <SelectTrigger className="w-[175px] bg-white text-xs">
-              <SelectValue>{YEAR_PRESET_LABELS[yearPreset]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Cualquier año</SelectItem>
-              <SelectItem value="5y">Últimos 5 años</SelectItem>
-              <SelectItem value="10y">Últimos 10 años</SelectItem>
-              <SelectItem value="custom">Rango personalizado</SelectItem>
-            </SelectContent>
-          </Select>
+      <span
+        className="hidden h-5 w-px bg-slate-200 lg:inline-block"
+        aria-hidden="true"
+      />
 
-          {yearPreset === 'custom' && (
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="number"
-                aria-label="Año desde"
-                placeholder="Desde"
-                min={1950}
-                max={2100}
-                disabled={disabled}
-                value={customFromDraft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setCustomFromDraft(val);
-                  if (val === '' || /^\d{4}$/.test(val)) {
-                    commitCustomYears(val, customToDraft);
-                  }
-                }}
-                onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
-                className="h-8 w-20 text-xs"
-              />
-              <span className="text-xs text-slate-400">—</span>
-              <Input
-                type="number"
-                aria-label="Año hasta"
-                placeholder="Hasta"
-                min={1950}
-                max={2100}
-                disabled={disabled}
-                value={customToDraft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setCustomToDraft(val);
-                  if (val === '' || /^\d{4}$/.test(val)) {
-                    commitCustomYears(customFromDraft, val);
-                  }
-                }}
-                onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
-                className="h-8 w-20 text-xs"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Solo acceso abierto */}
-        <label className="ml-auto flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80">
+      {/* Solo acceso abierto + limpiar */}
+      <div className="flex flex-1 flex-wrap items-center justify-between gap-3">
+        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
           <LockOpen className="size-3.5 text-emerald-700" />
           <span>Solo acceso abierto</span>
           <Switch
@@ -256,6 +247,20 @@ export function SearchFiltersBar({
             }
           />
         </label>
+
+        {hasActiveFilters && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={disabled}
+            onClick={resetFilters}
+            className="text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <RotateCcw className="size-3" />
+            Limpiar
+          </Button>
+        )}
       </div>
     </div>
   );

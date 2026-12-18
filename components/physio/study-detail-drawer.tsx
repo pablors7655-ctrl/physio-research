@@ -86,26 +86,26 @@ function SheetFieldBlock({
   field: ClinicalSheetField;
 }) {
   return (
-    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+    <div className="rounded-md border border-slate-200 bg-white p-3">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-slate-900">{label}</h4>
         {field.specified && (
-          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
             {field.extractedFrom === 'full_text' ? 'Texto completo' : 'Abstract'}
             {field.sectionHeading ? ` · ${field.sectionHeading}` : ''}
           </span>
         )}
       </div>
       <p
-        className={`text-xs leading-relaxed ${
-          field.specified ? 'text-slate-700' : 'italic text-slate-500'
+        className={`text-xs leading-[1.6] ${
+          field.specified ? 'text-slate-700' : 'italic text-slate-400'
         }`}
       >
         {field.value}
       </p>
       {field.specified && field.sourceExcerpt && (
-        <p className="mt-1.5 border-l-2 border-teal-300 pl-2 text-[10px] leading-snug text-slate-500">
-          <span className="font-semibold text-slate-600">Fragmento original: </span>
+        <p className="mt-1.5 border-l-2 border-[#0F5E59]/40 pl-2 text-[11px] leading-snug text-slate-500">
+          <span className="font-medium text-slate-600">Fragmento original: </span>
           &ldquo;{field.sourceExcerpt}&rdquo;
         </p>
       )}
@@ -147,10 +147,10 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
 
   return (
     <div
-      className={`rounded-lg border p-3 ${
+      className={`rounded-md border p-3 ${
         slot.applicableToDesign
-          ? 'border-teal-200 bg-teal-50/25'
-          : 'border-slate-200/80 bg-slate-50/50 opacity-80'
+          ? 'border-slate-200 border-l-[3px] border-l-[#0F5E59] bg-white'
+          : 'border-slate-200/80 bg-slate-50/60 opacity-85'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -167,9 +167,9 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
           variant="outline"
           className={
             slot.humanReviewStatus === 'human_verified'
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-900 text-[10px]'
+              ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800 text-[10px]'
               : slot.applicableToDesign
-                ? 'border-amber-300 bg-amber-50 text-amber-900 text-[10px]'
+                ? 'border-amber-200 bg-amber-50/60 text-amber-800 text-[10px]'
                 : 'border-slate-200 bg-white text-slate-600 text-[10px]'
           }
         >
@@ -180,11 +180,11 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
       </div>
 
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
-        <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+        <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">
           {getEvidenceSourceLabel(slot.evidenceSource)}
         </span>
         {slot.applicableToDesign && (
-          <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">
             Indicios asistidos: {cuesDetectedCount}/{slot.domains.length}
           </span>
         )}
@@ -201,7 +201,7 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
               type="button"
               variant="ghost"
               size="xs"
-              className="mt-2 h-6 px-1.5 text-[11px] text-slate-600 hover:text-slate-900"
+              className="mt-2 h-6 px-1.5 text-[11px] text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             />
           }
         >
@@ -222,21 +222,21 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
           {slot.domains.map((domain) => (
             <div
               key={domain.id}
-              className="flex flex-col gap-1 rounded border border-slate-200/70 bg-white px-2.5 py-1.5 text-[11px]"
+              className="flex flex-col gap-1 rounded border border-slate-200/80 bg-slate-50/50 px-2.5 py-1.5 text-[11px]"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-700">
                   <strong className="font-mono text-slate-900">{domain.id}:</strong>{' '}
                   {domain.name}
                 </span>
-                <span className="shrink-0 font-mono text-[10px] text-amber-700">
+                <span className="shrink-0 font-mono text-[10px] text-amber-800">
                   {domain.judgment === 'not_assessed'
                     ? 'Sin evaluar (pendiente)'
                     : domain.judgment}
                 </span>
               </div>
               {domain.sourceCue && (
-                <p className="border-l-2 border-teal-300 pl-2 text-[10px] leading-snug text-slate-600">
+                <p className="border-l-2 border-[#0F5E59]/40 pl-2 text-[10px] leading-snug text-slate-600">
                   <span className="font-semibold text-slate-700">
                     Indicio literal
                     {domain.sourceSection ? ` (${domain.sourceSection})` : ''}:{' '}
@@ -386,22 +386,22 @@ export function StudyDetailDrawer({
           </SheetHeader>
 
           {/* Metadatos verificados */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs">
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
-                <span className="font-semibold text-slate-700">Revista: </span>
-                <span className="text-slate-600">
+                <span className="font-medium text-slate-600">Revista: </span>
+                <span className="text-slate-800">
                   {study.journal ?? 'No especificada'}
                 </span>
               </div>
               <div>
-                <span className="font-semibold text-slate-700">Año: </span>
-                <span className="text-slate-600">
+                <span className="font-medium text-slate-600">Año: </span>
+                <span className="tabular-nums text-slate-800">
                   {study.year ?? 'No especificado'}
                 </span>
               </div>
               <div>
-                <span className="font-semibold text-slate-700">PMID: </span>
+                <span className="font-medium text-slate-600">PMID: </span>
                 {study.pmid ? (
                   <a
                     href={
@@ -410,7 +410,7 @@ export function StudyDetailDrawer({
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-teal-700 hover:underline"
+                    className="font-mono text-[#0F5E59] hover:underline"
                   >
                     {study.pmid}
                   </a>
@@ -419,13 +419,13 @@ export function StudyDetailDrawer({
                 )}
               </div>
               <div>
-                <span className="font-semibold text-slate-700">DOI: </span>
+                <span className="font-medium text-slate-600">DOI: </span>
                 {study.doi ? (
                   <a
                     href={study.doiUrl ?? `https://doi.org/${study.doi}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-teal-700 hover:underline break-all"
+                    className="font-mono text-[#0F5E59] hover:underline break-all"
                   >
                     {study.doi}
                   </a>
@@ -440,6 +440,7 @@ export function StudyDetailDrawer({
                 nativeButton={false}
                 variant="outline"
                 size="xs"
+                className="border-slate-200 bg-white text-slate-700"
                 render={
                   <a
                     href={study.sourceUrl}
@@ -457,7 +458,7 @@ export function StudyDetailDrawer({
                   nativeButton={false}
                   variant="outline"
                   size="xs"
-                  className="border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  className="border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50"
                   render={
                     <a
                       href={study.openAccess.fullTextUrl}
@@ -478,7 +479,7 @@ export function StudyDetailDrawer({
                   size="xs"
                   disabled={loadingFullText}
                   onClick={() => void handleLoadFullText()}
-                  className="bg-teal-700 text-white hover:bg-teal-800"
+                  className="bg-[#0F5E59] text-white hover:bg-[#0B4A46]"
                 >
                   {loadingFullText ? (
                     <>
@@ -556,7 +557,7 @@ export function StudyDetailDrawer({
               </p>
             </div>
 
-            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+            <div className="rounded-md border border-slate-200 bg-slate-50/60 p-3">
               <h4 className="mb-1 text-xs font-semibold text-slate-900">
                 Diseño del estudio
               </h4>
@@ -627,13 +628,13 @@ export function StudyDetailDrawer({
           {/* Evaluación metodológica */}
           <section className="flex flex-col gap-3">
             <div className="flex items-center gap-2">
-              <ClipboardCheck className="size-4 text-teal-700" />
+              <ClipboardCheck className="size-4 text-[#0F5E59]" />
               <h3 className="text-sm font-semibold text-slate-900">
                 Evaluación metodológica
               </h3>
             </div>
 
-            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-xs leading-relaxed text-amber-950">
+            <div className="flex items-start gap-2 rounded-md border border-amber-200 border-l-2 border-l-amber-600 bg-amber-50/40 p-3 text-xs leading-relaxed text-amber-950">
               <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-700" />
               <p>
                 La evaluación formal (<strong>RoB 2</strong>,{' '}

@@ -465,26 +465,18 @@ export function PhysioSearchWorkbench({
   return (
     <div className="flex min-h-screen flex-col">
       {/* Cabecera */}
-      <header className="border-b border-slate-200/80 bg-white">
-        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex w-full max-w-[1480px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs">
-              <Activity className="size-5" />
+            <div className="flex size-9 items-center justify-center rounded-lg bg-[#0F5E59] text-white">
+              <Activity className="size-4.5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-                  PhysioResearch
-                </h1>
-                <Badge
-                  variant="outline"
-                  className="border-teal-200 bg-teal-50 text-teal-800 text-[11px]"
-                >
-                  Apoyo a la investigación clínica
-                </Badge>
-              </div>
+              <h1 className="text-base font-semibold tracking-tight text-slate-900">
+                PhysioResearch
+              </h1>
               <p className="text-xs text-slate-500">
-                Investigación clínica basada en evidencia en fisioterapia
+                Evidencia clínica verificable en fisioterapia
               </p>
             </div>
           </div>
@@ -494,10 +486,10 @@ export function PhysioSearchWorkbench({
               nativeButton={false}
               variant="ghost"
               size="sm"
-              className="text-xs text-slate-600 hover:text-slate-900"
+              className="text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               render={<Link href="/validation" />}
             >
-              <ClipboardCheck className="size-3.5 text-teal-700" />
+              <ClipboardCheck className="size-3.5 text-[#0F5E59]" />
               Validación
             </Button>
 
@@ -506,10 +498,14 @@ export function PhysioSearchWorkbench({
               <Sheet open={historySheetOpen} onOpenChange={setHistorySheetOpen}>
                 <SheetTrigger
                   render={
-                    <Button variant="outline" size="sm" className="text-xs" />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-slate-200 text-xs text-slate-700"
+                    />
                   }
                 >
-                  <History className="size-3.5 text-teal-700" />
+                  <History className="size-3.5 text-[#0F5E59]" />
                   Historial
                 </SheetTrigger>
                 <SheetContent
@@ -541,13 +537,13 @@ export function PhysioSearchWorkbench({
             </div>
 
             {userEmail ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <Badge
                   variant="outline"
                   title={userEmail}
-                  className="max-w-[190px] truncate border-emerald-200 bg-emerald-50 text-emerald-900 text-xs sm:max-w-[260px]"
+                  className="max-w-[190px] truncate border-slate-200 bg-slate-50 text-slate-700 text-xs sm:max-w-[240px]"
                 >
-                  <UserCheck className="size-3.5 shrink-0" />
+                  <UserCheck className="size-3.5 shrink-0 text-[#0F5E59]" />
                   <span className="truncate">{userEmail}</span>
                 </Badge>
                 <Button
@@ -555,7 +551,7 @@ export function PhysioSearchWorkbench({
                   variant="ghost"
                   size="sm"
                   onClick={() => void handleSignOut()}
-                  className="text-xs text-slate-600 hover:text-slate-900"
+                  className="text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 >
                   <LogOut className="size-3.5" />
                   Salir
@@ -567,9 +563,9 @@ export function PhysioSearchWorkbench({
                 variant="outline"
                 size="sm"
                 onClick={() => setAuthOpen(true)}
-                className="text-xs"
+                className="border-slate-200 text-xs text-slate-700"
               >
-                <LogIn className="size-3.5 text-teal-700" />
+                <LogIn className="size-3.5 text-[#0F5E59]" />
                 Iniciar sesión
               </Button>
             )}
@@ -578,9 +574,9 @@ export function PhysioSearchWorkbench({
       </header>
 
       {/* Contenido principal */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
+      <main className="mx-auto flex w-full max-w-[1480px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 lg:px-8">
         {/* Bloque de búsqueda y filtros */}
-        <section aria-label="Búsqueda clínica" className="flex flex-col gap-3">
+        <section aria-label="Búsqueda clínica" className="flex flex-col gap-2.5">
           <form onSubmit={handleSubmit} className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-slate-400" />
@@ -590,14 +586,14 @@ export function PhysioSearchWorkbench({
                 onChange={(e) => setQuestion(e.target.value)}
                 placeholder="Formula tu pregunta clínica (ej. ¿Es efectivo el ejercicio excéntrico en tendinopatía rotuliana?)"
                 aria-label="Pregunta clínica en lenguaje natural"
-                className="h-11 rounded-xl border-slate-300 bg-white pl-10 pr-4 text-sm shadow-xs focus-visible:border-teal-700 focus-visible:ring-teal-700/20"
+                className="h-11 rounded-lg border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:border-[#0F5E59] focus-visible:ring-[#0F5E59]/20"
               />
             </div>
 
             <Button
               type="submit"
               disabled={loading}
-              className="h-11 rounded-xl bg-teal-700 px-6 text-sm font-medium text-white hover:bg-teal-800"
+              className="h-11 rounded-lg bg-[#0F5E59] px-5 text-sm font-medium text-white hover:bg-[#0B4A46]"
             >
               {loading ? (
                 <>
@@ -615,8 +611,7 @@ export function PhysioSearchWorkbench({
 
           {/* Consultas de ejemplo */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
-              <Sparkles className="size-3 text-teal-700" />
+            <span className="mr-0.5 text-[11px] font-medium text-slate-500">
               Ejemplos:
             </span>
             {EXAMPLE_QUERIES.map((example) => (
@@ -625,7 +620,7 @@ export function PhysioSearchWorkbench({
                 type="button"
                 disabled={loading}
                 onClick={() => handleExampleClick(example)}
-                className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-900 disabled:opacity-50"
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-[#0F5E59]/40 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
               >
                 {example}
               </button>
@@ -643,19 +638,19 @@ export function PhysioSearchWorkbench({
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900"
+            className="flex items-start gap-2.5 rounded-lg border border-rose-200 border-l-2 border-l-rose-600 bg-white p-3.5 text-sm text-rose-900"
           >
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red-600" />
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-rose-700" />
             <p>{error}</p>
           </div>
         )}
 
         {/* Layout 3 columnas en xl: Historial | Resultados+Síntesis | Estrategia */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 xl:grid-cols-[260px_minmax(0,1fr)_310px]">
           {/* Sidebar izquierda de historial en escritorio xl */}
           <aside
             aria-label="Historial de consultas clínicas"
-            className="hidden xl:col-span-3 xl:block"
+            className="hidden xl:block"
           >
             <div className="sticky top-6">
               <HistorySidebar
@@ -676,16 +671,18 @@ export function PhysioSearchWorkbench({
           {/* Columna central de síntesis y resultados */}
           <section
             aria-label="Síntesis clínica y resultados científicos"
-            className="flex min-w-0 flex-col gap-4 lg:col-span-8 xl:col-span-6"
+            className="flex min-w-0 flex-col gap-4 lg:col-span-8 xl:col-span-1"
           >
             {/* Aviso permanente de rol profesional */}
-            <div className="flex items-start gap-2 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-600 shadow-xs">
-              <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-teal-700" />
+            <div className="flex items-start gap-2.5 rounded-lg border border-slate-200 border-l-2 border-l-[#0F5E59] bg-white px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-600">
+              <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-[#0F5E59]" />
               <p>
-                <strong>Uso profesional y académico:</strong> PhysioResearch
-                facilita la búsqueda en fuentes abiertas y la lectura crítica
-                trazable, pero{' '}
-                <strong>
+                <strong className="font-medium text-slate-800">
+                  Uso profesional y académico:
+                </strong>{' '}
+                PhysioResearch facilita la búsqueda en fuentes abiertas y la
+                lectura crítica trazable, pero{' '}
+                <strong className="font-medium text-slate-800">
                   no sustituye el juicio clínico del fisioterapeuta
                 </strong>{' '}
                 ni emite recomendaciones diagnósticas o terapéuticas autónomas.
@@ -693,32 +690,25 @@ export function PhysioSearchWorkbench({
             </div>
             {/* Barra resumen + guardar + exportar + síntesis */}
             {result && !loading && (
-              <div className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs">
+              <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold tabular-nums text-slate-900">
                       {result.studies.length} estudios únicos
                     </span>
-                    <span className="text-slate-300">|</span>
-                    <Badge
-                      variant="outline"
-                      className="border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px]"
-                    >
-                      {oaCount} Texto completo OA
-                    </Badge>
-                    <Badge
-                      variant="outline"
-                      className="border-sky-200 bg-sky-50 text-sky-800 text-[11px]"
-                    >
-                      {abstractCount} Abstract disponible
-                    </Badge>
+                    <span className="text-slate-300" aria-hidden="true">
+                      |
+                    </span>
+                    <span className="inline-flex items-center rounded border border-emerald-200/80 bg-emerald-50/50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-emerald-800">
+                      {oaCount} texto completo OA
+                    </span>
+                    <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-700">
+                      {abstractCount} abstract disponible
+                    </span>
                     {metadataCount > 0 && (
-                      <Badge
-                        variant="outline"
-                        className="border-amber-200 bg-amber-50 text-amber-800 text-[11px]"
-                      >
-                        {metadataCount} Solo metadatos
-                      </Badge>
+                      <span className="inline-flex items-center rounded border border-amber-200/80 bg-amber-50/50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800">
+                        {metadataCount} solo metadatos
+                      </span>
                     )}
                   </div>
 
@@ -730,11 +720,11 @@ export function PhysioSearchWorkbench({
                           <Button
                             variant="outline"
                             size="sm"
-                            className="text-xs"
+                            className="border-slate-200 text-xs text-slate-700"
                           />
                         }
                       >
-                        <Microscope className="size-3.5 text-teal-700" />
+                        <Microscope className="size-3.5 text-[#0F5E59]" />
                         Ver estrategia
                       </SheetTrigger>
                       <SheetContent
@@ -763,7 +753,7 @@ export function PhysioSearchWorkbench({
                         {synthesizableCount > 0 ? (
                           <>
                             Sintetizables:{' '}
-                            <strong className="text-slate-900">
+                            <strong className="font-semibold tabular-nums text-slate-900">
                               {Math.min(synthesizableCount, 15)} estudios
                             </strong>{' '}
                             con abstract
@@ -783,14 +773,14 @@ export function PhysioSearchWorkbench({
                           variant="outline"
                           disabled={savingSession}
                           onClick={() => void handleSaveSession()}
-                          className="text-xs"
+                          className="border-slate-200 text-xs text-slate-700"
                         >
                           {savingSession ? (
                             <Loader2 className="size-3.5 animate-spin" />
                           ) : activeSessionId ? (
                             <BookmarkCheck className="size-3.5 text-emerald-700" />
                           ) : (
-                            <BookmarkPlus className="size-3.5 text-teal-700" />
+                            <BookmarkPlus className="size-3.5 text-[#0F5E59]" />
                           )}
                           {activeSessionId
                             ? 'Actualizar guardada'
@@ -802,7 +792,7 @@ export function PhysioSearchWorkbench({
                           size="sm"
                           disabled={synthesisLoading || synthesizableCount === 0}
                           onClick={() => void runSynthesis()}
-                          className="bg-slate-900 text-white hover:bg-slate-800"
+                          className="bg-slate-900 text-xs text-white hover:bg-slate-800"
                         >
                           {synthesisLoading ? (
                             <>
@@ -827,7 +817,7 @@ export function PhysioSearchWorkbench({
                         synthesis={synthesis}
                       />
                       {persistenceMessage && (
-                        <span className="text-[11px] font-medium text-teal-800">
+                        <span className="text-[11px] font-medium text-[#0F5E59]">
                           {persistenceMessage}
                         </span>
                       )}
@@ -841,25 +831,27 @@ export function PhysioSearchWorkbench({
             {synthesisError && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-950"
+                className="flex items-start gap-2.5 rounded-lg border border-amber-200 border-l-2 border-l-amber-600 bg-white p-3.5 text-xs leading-relaxed text-amber-950"
               >
                 <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" />
                 <div>
                   <p className="font-semibold">
                     No se pudo generar la síntesis clínica
                   </p>
-                  <p className="mt-0.5">{synthesisError}</p>
+                  <p className="mt-0.5 text-slate-700">{synthesisError}</p>
                 </div>
               </div>
             )}
 
             {/* Skeleton mientras genera Gemini */}
             {synthesisLoading && (
-              <div className="h-56 animate-pulse rounded-xl border border-teal-200 bg-white p-5">
-                <div className="mb-4 h-5 w-1/3 rounded bg-teal-100" />
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div className="h-20 rounded-lg bg-slate-100" />
-                  <div className="h-20 rounded-lg bg-slate-100" />
+              <div className="animate-pulse rounded-lg border border-slate-200 bg-white p-5">
+                <div className="mb-4 h-5 w-1/3 rounded bg-slate-200" />
+                <div className="flex flex-col gap-2.5">
+                  <div className="h-16 rounded-md bg-slate-100" />
+                  <div className="h-16 rounded-md bg-slate-100" />
+                  <div className="h-16 rounded-md bg-slate-100" />
+                  <div className="h-16 rounded-md bg-slate-100" />
                 </div>
               </div>
             )}
@@ -880,12 +872,12 @@ export function PhysioSearchWorkbench({
                 {[1, 2, 3].map((n) => (
                   <div
                     key={n}
-                    className="h-44 animate-pulse rounded-xl border border-slate-200 bg-white p-5"
+                    className="h-40 animate-pulse rounded-lg border border-slate-200 bg-white p-5"
                   >
                     <div className="mb-3 h-4 w-1/3 rounded bg-slate-200" />
                     <div className="mb-2 h-5 w-4/5 rounded bg-slate-200" />
                     <div className="mb-4 h-3 w-1/2 rounded bg-slate-100" />
-                    <div className="h-10 w-full rounded bg-slate-100" />
+                    <div className="h-9 w-full rounded bg-slate-100" />
                   </div>
                 ))}
               </div>
@@ -893,11 +885,11 @@ export function PhysioSearchWorkbench({
 
             {/* Estado inicial */}
             {!loading && !result && !error && (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/90 px-6 py-10 text-center">
-                <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-teal-50 text-teal-700">
-                  <Microscope className="size-6" />
+              <div className="flex flex-col items-center justify-center rounded-lg border border-slate-200 bg-white px-6 py-12 text-center">
+                <div className="mb-3 flex size-11 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-[#0F5E59]">
+                  <Microscope className="size-5" />
                 </div>
-                <h2 className="text-base font-semibold text-slate-900">
+                <h2 className="text-base font-semibold tracking-tight text-slate-900">
                   Consulta la literatura científica en fisioterapia
                 </h2>
                 <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-600">
@@ -906,30 +898,30 @@ export function PhysioSearchWorkbench({
                   historial.
                 </p>
 
-                <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
-                    <p className="text-[11px] font-semibold text-slate-900">
+                <div className="mt-6 grid w-full max-w-2xl grid-cols-1 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-slate-50/50 text-left sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                  <div className="p-3.5">
+                    <p className="text-xs font-semibold text-slate-900">
                       1. Busca en fuentes abiertas
                     </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
                       Consulta PubMed, Europe PMC y OpenAlex y filtra por
                       diseño, años o texto abierto.
                     </p>
                   </div>
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
-                    <p className="text-[11px] font-semibold text-slate-900">
+                  <div className="p-3.5">
+                    <p className="text-xs font-semibold text-slate-900">
                       2. Contrasta la síntesis
                     </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
                       Distingue consenso, lagunas, discrepancias y cifras bajo
                       citas verificables [N].
                     </p>
                   </div>
-                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
-                    <p className="text-[11px] font-semibold text-slate-900">
+                  <div className="p-3.5">
+                    <p className="text-xs font-semibold text-slate-900">
                       3. Revisa la ficha original
                     </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
                       Comprueba abstract o texto completo OA, limitaciones y
                       criterios metodológicos.
                     </p>
@@ -940,7 +932,7 @@ export function PhysioSearchWorkbench({
 
             {/* Sin resultados */}
             {!loading && result && result.studies.length === 0 && (
-              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center">
                 <h2 className="text-sm font-semibold text-slate-900">
                   No se encontraron estudios con estos criterios
                 </h2>
@@ -987,7 +979,7 @@ export function PhysioSearchWorkbench({
           {/* Panel lateral fijo en escritorio */}
           <aside
             aria-label="Estrategia de búsqueda utilizada"
-            className="hidden lg:col-span-4 lg:block xl:col-span-3"
+            className="hidden lg:col-span-4 lg:block xl:col-span-1"
           >
             <div className="sticky top-6">
               <SearchStrategyPanel

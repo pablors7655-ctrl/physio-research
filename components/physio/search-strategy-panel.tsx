@@ -40,14 +40,14 @@ export function SearchStrategyPanel({
 
   if (!strategy || !audit) {
     return (
-      <Card className="border border-slate-200/90 bg-white shadow-xs">
-        <CardHeader className="pb-2">
+      <Card className="gap-3 rounded-lg border border-slate-200 bg-white py-4 ring-0">
+        <CardHeader className="px-4 pb-0">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Microscope className="size-4 text-teal-700" />
+            <Microscope className="size-4 text-[#0F5E59]" />
             Estrategia de búsqueda
           </CardTitle>
         </CardHeader>
-        <CardContent className="text-xs leading-relaxed text-slate-600">
+        <CardContent className="px-4 text-xs leading-relaxed text-slate-600">
           <p>
             Cuando ejecutes una consulta clínica, aquí verás los términos
             normalizados en inglés, los descriptores MeSH aplicados, las fuentes
@@ -63,20 +63,20 @@ export function SearchStrategyPanel({
   const openAlexAudit = audit.sources.find((s) => s.source === 'openalex');
 
   return (
-    <Card className="border border-slate-200/90 bg-white shadow-xs">
-      <CardHeader className="pb-3">
+    <Card className="gap-3 rounded-lg border border-slate-200 bg-white py-4 ring-0">
+      <CardHeader className="px-4 pb-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Microscope className="size-4 text-teal-700" />
-            Estrategia de búsqueda utilizada
+            <Microscope className="size-4 text-[#0F5E59]" />
+            Estrategia de búsqueda
           </CardTitle>
 
           <Badge
             variant="outline"
             className={
               strategy.queryBuilderMode === 'gemini_clinical_translator'
-                ? 'border-teal-200 bg-teal-50 text-teal-800 text-[10px]'
-                : 'border-slate-200 bg-slate-100 text-slate-700 text-[10px]'
+                ? 'rounded border-[#0F5E59]/25 bg-[#0F5E59]/5 text-[#0F5E59] text-[10px]'
+                : 'rounded border-slate-200 bg-slate-50 text-slate-700 text-[10px]'
             }
           >
             {strategy.queryBuilderMode === 'gemini_clinical_translator'
@@ -86,15 +86,15 @@ export function SearchStrategyPanel({
         </div>
       </CardHeader>
 
-      <CardContent className="flex flex-col gap-4 text-xs">
+      <CardContent className="flex flex-col gap-4 px-4 text-xs">
         {/* Aviso explícito de rigor: no es revisión sistemática formal */}
-        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-[11px] leading-relaxed text-amber-900">
+        <div className="flex items-start gap-2 rounded-md border border-amber-200/80 border-l-2 border-l-amber-500 bg-amber-50/40 p-2.5 text-[11px] leading-relaxed text-amber-950">
           <Info className="mt-0.5 size-3.5 shrink-0 text-amber-700" />
           <p>{strategy.disclaimer}</p>
         </div>
 
         {/* Consulta original, corrección y consulta en inglés */}
-        <div className="flex flex-col gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 text-[11px]">
+        <div className="flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50/60 p-2.5 text-[11px]">
           <div>
             <span className="font-semibold text-slate-700">
               Consulta original:{' '}
@@ -106,7 +106,7 @@ export function SearchStrategyPanel({
             strategy.correctedOriginal.toLowerCase() !==
               strategy.originalQuestion.toLowerCase() && (
               <div>
-                <span className="font-semibold text-teal-800">
+                <span className="font-semibold text-[#0F5E59]">
                   Corrección clínica:{' '}
                 </span>
                 <span className="text-slate-900">
@@ -198,7 +198,7 @@ export function SearchStrategyPanel({
             {strategy.concepts.map((concept, idx) => (
               <div
                 key={`${concept.englishTerm}-${idx}`}
-                className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5"
+                className="rounded-md border border-slate-200/90 bg-white p-2.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="font-medium text-slate-900">
@@ -207,14 +207,14 @@ export function SearchStrategyPanel({
                   {concept.meshTerm ? (
                     <Badge
                       variant="outline"
-                      className="border-teal-200 bg-teal-50 text-teal-800 text-[10px]"
+                      className="rounded border-[#0F5E59]/25 bg-[#0F5E59]/5 text-[#0F5E59] text-[10px]"
                     >
                       MeSH: {concept.meshTerm}
                     </Badge>
                   ) : (
                     <Badge
                       variant="secondary"
-                      className="bg-slate-200/70 text-slate-700 text-[10px]"
+                      className="rounded bg-slate-100 text-slate-600 text-[10px]"
                     >
                       Texto libre
                     </Badge>
@@ -236,14 +236,14 @@ export function SearchStrategyPanel({
         {/* Fuentes consultadas en paralelo */}
         <div className="flex flex-col gap-2">
           <h3 className="flex items-center gap-1.5 font-semibold text-slate-800">
-            <Database className="size-3.5 text-teal-700" />
+            <Database className="size-3.5 text-[#0F5E59]" />
             Fuentes consultadas en paralelo
           </h3>
           <div className="flex flex-col gap-2">
             {audit.sources.map((src) => (
               <div
                 key={src.source}
-                className="rounded-lg border border-slate-200/80 bg-slate-50/60 p-2.5"
+                className="rounded-md border border-slate-200/90 bg-white p-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-slate-800">
@@ -252,13 +252,13 @@ export function SearchStrategyPanel({
                   {src.status === 'success' ? (
                     <Badge
                       variant="outline"
-                      className="border-emerald-200 bg-emerald-50 text-emerald-800 text-[10px]"
+                      className="rounded border-emerald-200 bg-emerald-50/50 text-emerald-800 text-[10px] tabular-nums"
                     >
                       <CheckCircle2 className="size-3" />
                       {src.durationMs} ms
                     </Badge>
                   ) : (
-                    <Badge variant="destructive" className="text-[10px]">
+                    <Badge variant="destructive" className="rounded text-[10px]">
                       <AlertCircle className="size-3" />
                       Error
                     </Badge>
@@ -298,10 +298,10 @@ export function SearchStrategyPanel({
         {/* Deduplicación */}
         <div className="flex flex-col gap-1.5">
           <h3 className="flex items-center gap-1.5 font-semibold text-slate-800">
-            <Layers className="size-3.5 text-teal-700" />
+            <Layers className="size-3.5 text-[#0F5E59]" />
             Unificación y deduplicación
           </h3>
-          <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 p-2.5 text-[11px]">
+          <div className="grid grid-cols-2 gap-2 rounded-md border border-slate-200/80 bg-slate-50/60 p-2.5 text-[11px] tabular-nums">
             <div>
               <span className="text-slate-500">Registros brutos:</span>{' '}
               <strong className="text-slate-900">
