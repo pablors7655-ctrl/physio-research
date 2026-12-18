@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   buildQueriesFromConcepts,
   repairTranslatedConcepts,
+  sanitizeOverBroadConceptMesh,
   validateEnglishSearchTerms,
 } from '@/lib/search/query-repair';
 import {
@@ -82,8 +83,8 @@ Tu tarea es normalizar y traducir una consulta clínica del usuario (frecuenteme
 REGLAS OBLIGATORIAS:
 1. Corrige erratas ortográficas o anatómicas evidentes en "corrected_original" (ej. "puncion seca en infrespinoso" -> "punción seca en infraespinoso").
 2. Traduce los conceptos clínicos al inglés biomédico estándar en "english_query" (ej. "dry needling infraspinatus"). Evita añadir palabras de relleno genéricas que diluyan la búsqueda.
-3. Construye "pubmed_query" combinando sinónimos en inglés con [Title/Abstract] y descriptores [MeSH Terms] reales cuando estés seguro de su existencia exacta (ej. "Dry Needling"[MeSH Terms], "Exercise Therapy"[MeSH Terms], "Low Back Pain"[MeSH Terms], "Tendinopathy"[MeSH Terms], "Rotator Cuff Injuries"[MeSH Terms], "Musculoskeletal Manipulations"[MeSH Terms]). Para músculos específicos o estructuras concretas (ej. "infraspinatus"), prioriza el término anatómico específico en [Title/Abstract] antes de ampliar con términos demasiado genéricos.
-4. Construye "europe_pmc_query" equivalente acotada a título y abstract con formato conciso (TITLE:(...) OR ABSTRACT:(...)) para evitar ruido de bibliografía y mantener baja latencia (ej. (TITLE:("dry needling") OR ABSTRACT:("dry needling")) AND (TITLE:(infraspinatus) OR ABSTRACT:(infraspinatus))).
+3. Construye "pubmed_query" combinando sinónimos en inglés con [Title/Abstract] y descriptores [MeSH Terms] reales cuando estés seguro de su existencia exacta y especificidad (ej. "Dry Needling"[MeSH Terms], "Exercise Therapy"[MeSH Terms], "Low Back Pain"[MeSH Terms], "Tendinopathy"[MeSH Terms], "Rotator Cuff Injuries"[MeSH Terms], "Musculoskeletal Manipulations"[MeSH Terms], "Musculoskeletal Pain"[MeSH Terms], "Joint Instability"[MeSH Terms]). Para sub-modalidades o condiciones específicas (ej. "graded exercise"/"graded activity", "neuromuscular training", "chronic ankle instability", "infraspinatus"), NO las mezcles con OR hacia MeSH genéricos demasiado amplios ("Exercise Therapy"[MeSH Terms], "Ankle Joint"[MeSH Terms], "Ankle Injuries"[MeSH Terms]) que diluyan la especificidad; prioriza sus sinónimos exactos en [Title/Abstract].
+4. Construye "europe_pmc_query" equivalente acotada a título y abstract con formato conciso (TITLE:(...) OR ABSTRACT:(...)) incluyendo sus principales sinónimos clínicos con OR (ej. ("graded exercise" OR "graded activity" OR "graded exposure")) y evita encadenar un desenlace genérico obligatorio en AND (como "physical function" o "injury prevention") cuando ya existan población e intervención específicas.
 5. NO incluyas filtros de fechas, tipo de publicación ni Open Access en "pubmed_query" ni en "europe_pmc_query"; esos filtros los añade el sistema aparte.`;
 
 function hasBalancedParentheses(query: string): boolean {
@@ -158,6 +159,12 @@ export function buildStrategyFromTranslation(
     }
   }
 
+  const sanitizedConceptResults = concepts.map(sanitizeOverBroadConceptMesh);
+  const meshWasRefined = sanitizedConceptResults.some((r) => r.adjusted);
+  if (meshWasRefined) {
+    concepts = sanitizedConceptResults.map((r) => r.concept);
+  }
+
   const rebuiltFromConcepts = buildQueriesFromConcepts(
     concepts,
     filters,
@@ -172,8 +179,30 @@ export function buildStrategyFromTranslation(
     concepts,
     originalQuestion
   );
-  const mustRebuildQueries =
-    repairedByLinguisticCheck || queryValidation.hasSpanishLeakage;
+  const hasBroadMeshInRawPubmed =
+    /"(?:Exercise Therapy|Exercise|Ankle Joint|Ankle Injuries)"\[MeSH Terms\]/i.test(
+      translation.pubmed_query
+    ) &&
+    concepts.some((c) =>
+      /\b(?:graded|neuromuscular|proprioceptive|sensorimotor|ankle instability)\b/i.test(
+        `${c.englishTerm} ${c.synonyms.join(' ')}`
+      )
+    );
+  const hasStrictOutcomeAndInEurope =
+    concepts.filter(
+      (c) =>
+        c.role === 'population' ||
+        c.role === 'intervention' ||
+        c.role === 'comparator'
+    ).length >= 2 &&
+    concepts.some((c) => c.role === 'outcome');
+
+  const mustRebuildPubmed =
+    repairedByLinguisticCheck ||
+    queryValidation.hasSpanishLeakage ||
+    meshWasRefined ||
+    hasBroadMeshInRawPubmed;
+  const mustRebuildEurope = mustRebuildPubmed || hasStrictOutcomeAndInEurope;
 
   const hasFilters =
     filters.studyTypes.length > 0 ||
@@ -181,7 +210,7 @@ export function buildStrategyFromTranslation(
     filters.yearTo !== undefined ||
     filters.openAccessOnly;
 
-  const pubmedQuery = mustRebuildQueries
+  const pubmedQuery = mustRebuildPubmed
     ? rebuiltFromConcepts.pubmedQuery
     : (() => {
         const rawPubmed = hasBalancedParentheses(translation.pubmed_query.trim())
@@ -192,7 +221,7 @@ export function buildStrategyFromTranslation(
           : rawPubmed;
       })();
 
-  const europePmcQuery = mustRebuildQueries
+  const europePmcQuery = mustRebuildEurope
     ? rebuiltFromConcepts.europePmcQuery
     : (() => {
         const rawEurope = hasBalancedParentheses(

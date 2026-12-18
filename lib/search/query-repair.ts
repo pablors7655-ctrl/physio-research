@@ -1,8 +1,4 @@
-import {
-  CLINICAL_STOPWORDS,
-  PHYSIOTHERAPY_LEXICON,
-  SPANISH_FILLER_STOPWORDS,
-} from '@/lib/search/clinical-lexicon';
+import { PHYSIOTHERAPY_LEXICON } from '@/lib/search/clinical-lexicon';
 import type {
   ClinicalConcept,
   ClinicalSearchStrategy,
@@ -447,8 +443,11 @@ function buildConceptClausePubMed(concept: ClinicalConcept): string {
   if (concept.meshTerm) {
     parts.push(`"${concept.meshTerm}"[MeSH Terms]`);
   }
-  for (const syn of concept.synonyms.slice(0, 3)) {
-    parts.push(`"${syn}"[Title/Abstract]`);
+  const terms = Array.from(
+    new Set([concept.englishTerm, ...concept.synonyms].map((t) => t.trim()).filter(Boolean))
+  );
+  for (const term of terms.slice(0, 4)) {
+    parts.push(`"${term}"[Title/Abstract]`);
   }
   if (parts.length === 0) {
     parts.push(`"${concept.englishTerm}"[Title/Abstract]`);
@@ -457,40 +456,24 @@ function buildConceptClausePubMed(concept: ClinicalConcept): string {
 }
 
 function buildConceptClauseEuropePmc(
-  concept: ClinicalConcept,
-  index: number
+  concept: ClinicalConcept
 ): string {
-  if (index === 0) {
-    const alt = concept.synonyms.find(
-      (s) => s.toLowerCase() !== concept.englishTerm.toLowerCase()
-    );
-    return alt
-      ? `(TITLE:("${concept.englishTerm}" OR "${alt}") OR ABSTRACT:("${concept.englishTerm}" OR "${alt}"))`
-      : `(TITLE:"${concept.englishTerm}" OR ABSTRACT:"${concept.englishTerm}")`;
-  }
+  const terms = Array.from(
+    new Set([concept.englishTerm, ...concept.synonyms].map((t) => t.trim()).filter(Boolean))
+  ).slice(0, 3);
 
-  const significantWords = concept.englishTerm
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter(
-      (w) =>
-        w.length >= 3 &&
-        !CLINICAL_STOPWORDS.has(w.toLowerCase()) &&
-        !SPANISH_FILLER_STOPWORDS.has(w.toLowerCase())
-    );
+  const formatted = terms.map((term) => {
+    const clean = term.trim();
+    if (!clean.includes(' ')) {
+      return clean;
+    }
+    return `"${clean}"`;
+  });
 
-  const tokenExpr =
-    significantWords.length <= 1
-      ? (significantWords[0] ?? concept.englishTerm)
-      : `"${concept.englishTerm}"`;
-
-  const singleWordSynonym = concept.synonyms.find(
-    (s) => !s.includes(' ') && s.toLowerCase() !== concept.englishTerm.toLowerCase()
-  );
-
-  const inner = singleWordSynonym
-    ? `(${tokenExpr} OR ${singleWordSynonym})`
-    : tokenExpr;
+  const inner =
+    formatted.length <= 1
+      ? (formatted[0] ?? `"${concept.englishTerm}"`)
+      : `(${formatted.join(' OR ')})`;
 
   return `(TITLE:${inner} OR ABSTRACT:${inner})`;
 }
@@ -587,6 +570,56 @@ export function applyEuropePmcFilters(
   return parts.length === 1 ? coreQuery : parts.join(' AND ');
 }
 
+/**
+ * Elimina o refina descriptores MeSH demasiado genéricos cuando el concepto representa
+ * una sub-modalidad o condición específica (p. ej. "graded exercise", "neuromuscular training",
+ * "chronic ankle instability"), evitando que un OR MeSH amplio inunde PubMed con ruido.
+ */
+export function sanitizeOverBroadConceptMesh(
+  concept: ClinicalConcept
+): { concept: ClinicalConcept; adjusted: boolean } {
+  const combined = `${concept.englishTerm} ${concept.synonyms.join(' ')}`.toLowerCase();
+  const mesh = concept.meshTerm?.trim();
+  if (!mesh) return { concept, adjusted: false };
+
+  const isSpecificExerciseModality =
+    /\b(?:graded|neuromuscular|proprioceptive|sensorimotor|motor control|eccentric|plyometric)\b/.test(
+      combined
+    );
+  if (
+    isSpecificExerciseModality &&
+    (mesh.toLowerCase() === 'exercise therapy' || mesh.toLowerCase() === 'exercise')
+  ) {
+    const { meshTerm: _omitted, ...rest } = concept;
+    void _omitted;
+    return { concept: rest, adjusted: true };
+  }
+
+  if (
+    /\bankle instability\b|\bfunctional ankle instability\b|\bchronic ankle instability\b/.test(
+      combined
+    ) &&
+    (mesh.toLowerCase() === 'ankle injuries' || mesh.toLowerCase() === 'ankle joint')
+  ) {
+    return {
+      concept: { ...concept, meshTerm: 'Joint Instability' },
+      adjusted: true,
+    };
+  }
+
+  if (
+    /\bmusculoskeletal pain\b/.test(combined) &&
+    mesh.toLowerCase() === 'chronic pain'
+  ) {
+    return {
+      concept: { ...concept, meshTerm: 'Musculoskeletal Pain' },
+      adjusted: true,
+    };
+  }
+
+  return { concept, adjusted: false };
+}
+
 export function buildQueriesFromConcepts(
   concepts: ClinicalConcept[],
   filters: SearchFilters,
@@ -606,8 +639,19 @@ export function buildQueriesFromConcepts(
   };
 
   const ordered = [...concepts]
+    .map((c) => sanitizeOverBroadConceptMesh(c).concept)
     .sort((a, b) => roleOrder[a.role] - roleOrder[b.role])
     .slice(0, 5);
+
+  const coreOnly = ordered.filter(
+    (c) =>
+      c.role === 'population' ||
+      c.role === 'intervention' ||
+      c.role === 'comparator'
+  );
+  // En Europe PMC (sin expansión MeSH), exigir además un desenlace genérico en AND
+  // provoca 0 resultados; cuando ya hay >=2 conceptos nucleares, acotamos Europe PMC a P+I(+C).
+  const europeConcepts = coreOnly.length >= 2 ? coreOnly : ordered;
 
   const pubmedCore =
     ordered.length > 0
@@ -615,8 +659,8 @@ export function buildQueriesFromConcepts(
       : `"${fallbackEnglishQuery.trim()}"[Title/Abstract]`;
 
   const europeCore =
-    ordered.length > 0
-      ? ordered.map((c, i) => buildConceptClauseEuropePmc(c, i)).join(' AND ')
+    europeConcepts.length > 0
+      ? europeConcepts.map((c) => buildConceptClauseEuropePmc(c)).join(' AND ')
       : `(TITLE:"${fallbackEnglishQuery.trim()}" OR ABSTRACT:"${fallbackEnglishQuery.trim()}")`;
 
   const englishQuery =
@@ -652,6 +696,8 @@ export interface RetrievalQualityAssessment {
 const GENERIC_OUTCOME_WORDS = new Set([
   'pain',
   'function',
+  'functional',
+  'physical',
   'disability',
   'effect',
   'effectiveness',
@@ -659,6 +705,20 @@ const GENERIC_OUTCOME_WORDS = new Set([
   'treatment',
   'therapy',
   'outcomes',
+  'outcome',
+  'prevention',
+  'injury',
+  'injuries',
+  'exercise',
+  'training',
+  'chronic',
+  'acute',
+  'muscle',
+  'joint',
+  'syndrome',
+  'patients',
+  'rehabilitation',
+  'musculoskeletal',
 ]);
 
 /**
@@ -685,10 +745,11 @@ export function assessRetrievalQuality(
 
   const anchorGroups = anchorConcepts
     .map((c) => {
-      const variants = [c.englishTerm, ...c.synonyms]
+      const allTokens = [c.englishTerm, ...c.synonyms]
         .flatMap((v) => normalizeAsciiLower(v).split(/\s+/))
-        .filter((t) => t.length >= 4 && !GENERIC_OUTCOME_WORDS.has(t));
-      return Array.from(new Set(variants));
+        .filter((t) => t.length >= 4);
+      const distinctive = allTokens.filter((t) => !GENERIC_OUTCOME_WORDS.has(t));
+      return Array.from(new Set(distinctive.length > 0 ? distinctive : allTokens));
     })
     .filter((g) => g.length > 0);
 
@@ -745,11 +806,23 @@ export function assessRetrievalQuality(
     };
   }
 
-  if (hasZeroHitPrimarySource && top5.length < 5) {
+  if (hasZeroHitPrimarySource && (top5.length < 5 || top5RelevantRatio < 0.8)) {
     return {
       needsRepair: true,
       reason:
-        'Al menos una fuente científica principal devolvió 0 resultados y la cobertura inicial es escasa.',
+        'Al menos una fuente científica principal devolvió 0 resultados y la pertinencia/cobertura inicial requiere reparación.',
+      top5RelevantCount,
+      top5RelevantRatio,
+      hasZeroHitPrimarySource,
+      overBroadRisk,
+    };
+  }
+
+  if (overBroadRisk) {
+    return {
+      needsRepair: true,
+      reason:
+        'La consulta inicial recuperó un volumen muy amplio con baja especificidad PICO en Top-5.',
       top5RelevantCount,
       top5RelevantRatio,
       hasZeroHitPrimarySource,
@@ -849,8 +922,8 @@ export function buildControlledRepairStrategy(
       studyTypes: [],
       openAccessOnly: false,
     }).europePmcQuery;
-    const intEurope = buildConceptClauseEuropePmc(interventions[0], 1);
-    const compEurope = buildConceptClauseEuropePmc(comparators[0], 2);
+    const intEurope = buildConceptClauseEuropePmc(interventions[0]);
+    const compEurope = buildConceptClauseEuropePmc(comparators[0]);
     const coreEurope = `${popEurope} AND (${intEurope} OR ${compEurope})`;
 
     const hasFilters =
