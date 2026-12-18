@@ -550,10 +550,11 @@ export function HumanValidationPanel({
               <>
                 <Badge
                   variant="outline"
-                  className="border-emerald-200 bg-emerald-50 text-emerald-900 text-xs"
+                  title={userEmail}
+                  className="max-w-[190px] truncate border-emerald-200 bg-emerald-50 text-emerald-900 text-xs sm:max-w-[260px]"
                 >
-                  <UserCheck className="size-3.5" />
-                  {userEmail}
+                  <UserCheck className="size-3.5 shrink-0" />
+                  <span className="truncate">{userEmail}</span>
                 </Badge>
                 <Button
                   type="button"
@@ -807,7 +808,7 @@ export function HumanValidationPanel({
 
             {/* Área principal de inspección y evaluación */}
             {activeCase && (
-              <div className="flex flex-col gap-5 lg:col-span-8 xl:col-span-9">
+              <div className="flex min-w-0 flex-col gap-5 lg:col-span-8 xl:col-span-9">
                 {/* 1. Pregunta y estrategia */}
                 <Card className="border-slate-200 bg-white">
                   <CardHeader className="pb-2">
@@ -1484,7 +1485,10 @@ export function HumanValidationPanel({
                               v && setNewErrorType(v as ValidationErrorType)
                             }
                           >
-                            <SelectTrigger className="h-8 bg-white text-xs">
+                            <SelectTrigger
+                              aria-label="Tipo de error clínico"
+                              className="h-8 bg-white text-xs"
+                            >
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1503,7 +1507,10 @@ export function HumanValidationPanel({
                               v && setNewErrorSeverity(v as ErrorSeverity)
                             }
                           >
-                            <SelectTrigger className="h-8 bg-white text-xs">
+                            <SelectTrigger
+                              aria-label="Severidad del error"
+                              className="h-8 bg-white text-xs"
+                            >
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1627,10 +1634,14 @@ export function HumanValidationPanel({
                     <div className="flex flex-col gap-3">
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div>
-                          <label className="mb-1 block font-semibold text-slate-900">
+                          <label
+                            htmlFor="reviewer-notes"
+                            className="mb-1 block font-semibold text-slate-900"
+                          >
                             Observaciones generales del revisor
                           </label>
                           <textarea
+                            id="reviewer-notes"
                             rows={3}
                             value={reviewerNotes}
                             onChange={(e) => setReviewerNotes(e.target.value)}
@@ -1639,10 +1650,14 @@ export function HumanValidationPanel({
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block font-semibold text-slate-900">
+                          <label
+                            htmlFor="correction-recommendation"
+                            className="mb-1 block font-semibold text-slate-900"
+                          >
                             Recomendación de corrección
                           </label>
                           <textarea
+                            id="correction-recommendation"
                             rows={3}
                             value={correctionRecommendation}
                             onChange={(e) =>

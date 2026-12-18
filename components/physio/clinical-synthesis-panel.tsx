@@ -22,6 +22,7 @@ import {
   FileSearch,
   HelpCircle,
   Scale,
+  ShieldAlert,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -133,43 +134,78 @@ export function ClinicalSynthesisPanel({
       </CardHeader>
 
       <CardContent className="flex flex-col gap-5 pt-4">
+        {/* Aviso de alcance e independencia del juicio clínico */}
+        <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/90 px-3 py-2 text-[11px] leading-relaxed text-slate-700">
+          <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-teal-700" />
+          <p>
+            <strong>Síntesis asistida para lectura crítica:</strong> diferencia
+            evidencia reportada, incertidumbre y contraste estadístico según los
+            documentos analizados.{' '}
+            <strong>
+              No sustituye el juicio clínico profesional del fisioterapeuta ni la
+              lectura directa de las fuentes originales.
+            </strong>
+          </p>
+        </div>
+
+        {synthesis.metadata.fullTextCount === 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-950">
+            <strong>Alcance limitado a abstracts:</strong> ninguno de los
+            estudios analizados en esta síntesis contó con texto completo
+            abierto; verifica muestra, dosificación, efectos e intervalos en los
+            artículos originales antes de aplicar conclusiones.
+          </div>
+        )}
+
         {/* Bloque 1: 4 secciones clínicas */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/35 p-3.5">
-            <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-900">
+            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-900">
               <CheckCircle2 className="size-3.5 text-emerald-700" />
-              Qué sabemos (consenso actual)
+              Qué sabemos (evidencia reportada)
             </h3>
+            <p className="mb-1.5 text-[10px] text-emerald-900/75">
+              Hallazgos convergentes respaldados directamente por las citas [N].
+            </p>
             <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
               {synthesis.clinical_synthesis.what_we_know}
             </p>
           </div>
 
           <div className="rounded-xl border border-amber-200/80 bg-amber-50/35 p-3.5">
-            <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
+            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
               <HelpCircle className="size-3.5 text-amber-700" />
-              Qué no sabemos / lagunas de evidencia
+              Qué no sabemos (incertidumbre y lagunas)
             </h3>
+            <p className="mb-1.5 text-[10px] text-amber-900/80">
+              Vacíos metodológicos, seguimientos cortos o datos no especificados.
+            </p>
             <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
               {synthesis.clinical_synthesis.what_we_do_not_know}
             </p>
           </div>
 
           <div className="rounded-xl border border-rose-200/80 bg-rose-50/30 p-3.5">
-            <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-rose-900">
+            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-rose-900">
               <AlertCircle className="size-3.5 text-rose-700" />
               Resultados contradictorios
             </h3>
+            <p className="mb-1.5 text-[10px] text-rose-900/75">
+              Discrepancias entre estudios, comparadores o subgrupos clínicos.
+            </p>
             <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
               {synthesis.clinical_synthesis.contradictory_results}
             </p>
           </div>
 
           <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-3.5">
-            <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-900">
+            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-900">
               <Scale className="size-3.5 text-indigo-700" />
               Significación estadística vs. relevancia clínica
             </h3>
+            <p className="mb-1.5 text-[10px] text-indigo-900/75">
+              Contraste entre valores p, tamaño del efecto, IC y umbral MCID real.
+            </p>
             <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
               {synthesis.clinical_synthesis.statistical_vs_clinical_relevance}
             </p>
@@ -232,24 +268,15 @@ export function ClinicalSynthesisPanel({
               const relBadge = getRelationshipBadge(claim.evidence_relationship);
 
               return (
-                <div
+                <article
                   key={claim.claim_id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onSelectClaim(isSelected ? null : claim)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectClaim(isSelected ? null : claim);
-                    }
-                  }}
-                  className={`cursor-pointer rounded-xl border p-3.5 text-left transition-all ${
+                  className={`rounded-xl border p-3.5 text-left transition-all ${
                     isSelected
                       ? 'border-teal-600 bg-teal-50/40 ring-2 ring-teal-600/20'
                       : 'border-slate-200/90 bg-slate-50/50 hover:border-teal-300 hover:bg-white'
                   }`}
                 >
-                  {/* Fila superior de badges */}
+                  {/* Fila superior: badges + citas separadas del botón principal para accesibilidad sin controles anidados */}
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge className="bg-slate-900 text-white font-mono text-[11px]">
@@ -268,7 +295,10 @@ export function ClinicalSynthesisPanel({
                     </div>
 
                     {/* Badges clicables de cita [1], [2] */}
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div
+                      aria-label={`Estudios citados en ${claim.claim_id}`}
+                      className="flex flex-wrap items-center gap-1"
+                    >
                       {claim.supporting_study_ids.map((id) => {
                         const ref = citationByStudyId.get(id);
                         const label = ref ? `[${ref.citationNumber}]` : id;
@@ -281,10 +311,12 @@ export function ClinicalSynthesisPanel({
                                 ? `Respalda: ${ref.title}`
                                 : `Respalda: ${id}`
                             }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onJumpToStudy(id, claim);
-                            }}
+                            aria-label={
+                              ref
+                                ? `Ir al estudio ${label} que respalda ${claim.claim_id}: ${ref.title}`
+                                : `Ir al estudio ${id}`
+                            }
+                            onClick={() => onJumpToStudy(id, claim)}
                             className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-200"
                           >
                             {label}
@@ -306,10 +338,12 @@ export function ClinicalSynthesisPanel({
                                 ? `Contradice: ${ref.title}`
                                 : `Contradice: ${id}`
                             }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onJumpToStudy(id, claim);
-                            }}
+                            aria-label={
+                              ref
+                                ? `Ir al estudio ${label} que contradice ${claim.claim_id}: ${ref.title}`
+                                : `Ir al estudio ${id}`
+                            }
+                            onClick={() => onJumpToStudy(id, claim)}
                             className="inline-flex items-center rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-800 transition-colors hover:bg-rose-200"
                           >
                             {label}
@@ -319,10 +353,22 @@ export function ClinicalSynthesisPanel({
                     </div>
                   </div>
 
-                  {/* Texto de afirmación */}
-                  <p className="text-sm font-medium leading-snug text-slate-900">
-                    {claim.claim_text}
-                  </p>
+                  {/* Botón accesible para desplegar trazabilidad y resaltar estudios */}
+                  <button
+                    type="button"
+                    aria-expanded={isSelected}
+                    onClick={() => onSelectClaim(isSelected ? null : claim)}
+                    className="w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700/40 rounded"
+                  >
+                    <p className="text-sm font-medium leading-snug text-slate-900">
+                      {claim.claim_text}
+                    </p>
+                    <span className="mt-1 inline-block text-[11px] font-medium text-teal-800">
+                      {isSelected
+                        ? 'Ocultar trazabilidad y quitar resaltado'
+                        : 'Ver justificación, incertidumbre y estudios vinculados'}
+                    </span>
+                  </button>
 
                   {/* Detalle de trazabilidad al seleccionar */}
                   {isSelected && (
@@ -378,10 +424,7 @@ export function ClinicalSynthesisPanel({
                                 <button
                                   key={`detail-sup-${id}`}
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onJumpToStudy(id, claim);
-                                  }}
+                                  onClick={() => onJumpToStudy(id, claim)}
                                   className="flex items-start gap-2 rounded-md border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-1.5 text-left text-[11px] text-slate-800 hover:bg-emerald-100/60"
                                 >
                                   <span className="font-mono font-semibold text-emerald-800">
@@ -415,10 +458,7 @@ export function ClinicalSynthesisPanel({
                                 <button
                                   key={`detail-con-${id}`}
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onJumpToStudy(id, claim);
-                                  }}
+                                  onClick={() => onJumpToStudy(id, claim)}
                                   className="flex items-start gap-2 rounded-md border border-rose-200/80 bg-rose-50/40 px-2.5 py-1.5 text-left text-[11px] text-slate-800 hover:bg-rose-100/60"
                                 >
                                   <span className="font-mono font-semibold text-rose-800">
@@ -440,7 +480,7 @@ export function ClinicalSynthesisPanel({
                       )}
                     </div>
                   )}
-                </div>
+                </article>
               );
             })}
           </div>

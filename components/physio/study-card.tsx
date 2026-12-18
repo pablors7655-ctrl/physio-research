@@ -241,7 +241,7 @@ export function StudyCard({
             </span>
           )}
 
-          <span className="ml-auto text-[11px] text-slate-500">
+          <span className="text-[11px] text-slate-500 sm:ml-auto">
             Alcance leído:{' '}
             <strong className="font-medium text-slate-700">
               {study.consultationScope === 'full_text_open'

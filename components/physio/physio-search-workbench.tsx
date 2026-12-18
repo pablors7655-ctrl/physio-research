@@ -47,6 +47,7 @@ import {
   LogOut,
   Microscope,
   Search,
+  ShieldAlert,
   Sparkles,
   UserCheck,
 } from 'lucide-react';
@@ -100,6 +101,7 @@ export function PhysioSearchWorkbench({
     []
   );
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [savingSession, setSavingSession] = useState(false);
@@ -111,16 +113,21 @@ export function PhysioSearchWorkbench({
   const loadHistory = useCallback(async () => {
     if (!supabaseConfigured) return;
     setHistoryLoading(true);
+    setHistoryError(null);
     try {
       const res = await fetch('/api/sessions', { cache: 'no-store' });
       if (!res.ok) {
         if (res.status === 401) {
           setHistorySessions([]);
+        } else {
+          setHistoryError('No se pudo cargar tu historial clínico guardado.');
         }
         return;
       }
       const data = (await res.json()) as { sessions?: SavedSessionSummary[] };
       setHistorySessions(data.sessions ?? []);
+    } catch {
+      setHistoryError('Error de red al consultar las sesiones guardadas.');
     } finally {
       setHistoryLoading(false);
     }
@@ -357,10 +364,15 @@ export function PhysioSearchWorkbench({
 
   const handleDeleteSavedSession = async (sessionId: string) => {
     try {
+      setHistoryError(null);
       const res = await fetch(`/api/sessions/${sessionId}`, {
         method: 'DELETE',
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setHistoryError(data.error ?? 'No se pudo eliminar la consulta guardada.');
+        return;
+      }
 
       setHistorySessions((prev) => prev.filter((s) => s.id !== sessionId));
       if (activeSessionId === sessionId) {
@@ -368,7 +380,7 @@ export function PhysioSearchWorkbench({
         setPersistenceMessage(null);
       }
     } catch {
-      // Silencio seguro si falla la red
+      setHistoryError('Error de red al eliminar la consulta guardada.');
     }
   };
 
@@ -468,7 +480,7 @@ export function PhysioSearchWorkbench({
                   variant="outline"
                   className="border-teal-200 bg-teal-50 text-teal-800 text-[11px]"
                 >
-                  Fase 4 · Historial y Persistencia
+                  Apoyo a la investigación clínica
                 </Badge>
               </div>
               <p className="text-xs text-slate-500">
@@ -513,6 +525,7 @@ export function PhysioSearchWorkbench({
                       userEmail={userEmail}
                       sessions={historySessions}
                       loading={historyLoading}
+                      error={historyError}
                       activeSessionId={activeSessionId}
                       loadingSessionId={loadingSessionId}
                       onSelectSession={(id) => void handleSelectSavedSession(id)}
@@ -531,10 +544,11 @@ export function PhysioSearchWorkbench({
               <div className="flex items-center gap-2">
                 <Badge
                   variant="outline"
-                  className="border-emerald-200 bg-emerald-50 text-emerald-900 text-xs"
+                  title={userEmail}
+                  className="max-w-[190px] truncate border-emerald-200 bg-emerald-50 text-emerald-900 text-xs sm:max-w-[260px]"
                 >
-                  <UserCheck className="size-3.5" />
-                  {userEmail}
+                  <UserCheck className="size-3.5 shrink-0" />
+                  <span className="truncate">{userEmail}</span>
                 </Badge>
                 <Button
                   type="button"
@@ -649,6 +663,7 @@ export function PhysioSearchWorkbench({
                 userEmail={userEmail}
                 sessions={historySessions}
                 loading={historyLoading}
+                error={historyError}
                 activeSessionId={activeSessionId}
                 loadingSessionId={loadingSessionId}
                 onSelectSession={(id) => void handleSelectSavedSession(id)}
@@ -661,8 +676,21 @@ export function PhysioSearchWorkbench({
           {/* Columna central de síntesis y resultados */}
           <section
             aria-label="Síntesis clínica y resultados científicos"
-            className="flex flex-col gap-4 lg:col-span-8 xl:col-span-6"
+            className="flex min-w-0 flex-col gap-4 lg:col-span-8 xl:col-span-6"
           >
+            {/* Aviso permanente de rol profesional */}
+            <div className="flex items-start gap-2 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-600 shadow-xs">
+              <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-teal-700" />
+              <p>
+                <strong>Uso profesional y académico:</strong> PhysioResearch
+                facilita la búsqueda en fuentes abiertas y la lectura crítica
+                trazable, pero{' '}
+                <strong>
+                  no sustituye el juicio clínico del fisioterapeuta
+                </strong>{' '}
+                ni emite recomendaciones diagnósticas o terapéuticas autónomas.
+              </p>
+            </div>
             {/* Barra resumen + guardar + exportar + síntesis */}
             {result && !loading && (
               <div className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs">
@@ -865,7 +893,7 @@ export function PhysioSearchWorkbench({
 
             {/* Estado inicial */}
             {!loading && !result && !error && (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/80 px-6 py-14 text-center">
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/90 px-6 py-10 text-center">
                 <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-teal-50 text-teal-700">
                   <Microscope className="size-6" />
                 </div>
@@ -873,11 +901,40 @@ export function PhysioSearchWorkbench({
                   Consulta la literatura científica en fisioterapia
                 </h2>
                 <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-600">
-                  Formula tu duda clínica en español o inglés o abre una consulta
-                  guardada en tu historial. PhysioResearch recuperará evidencia
-                  abierta, sintetizará hallazgos trazables y permitirá exportar
-                  notas clínicas limpias.
+                  Formula tu duda clínica en español o inglés (población,
+                  intervención y comparador) o abre una consulta guardada en tu
+                  historial.
                 </p>
+
+                <div className="mt-5 grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+                    <p className="text-[11px] font-semibold text-slate-900">
+                      1. Busca en fuentes abiertas
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      Consulta PubMed, Europe PMC y OpenAlex y filtra por
+                      diseño, años o texto abierto.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+                    <p className="text-[11px] font-semibold text-slate-900">
+                      2. Contrasta la síntesis
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      Distingue consenso, lagunas, discrepancias y cifras bajo
+                      citas verificables [N].
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3">
+                    <p className="text-[11px] font-semibold text-slate-900">
+                      3. Revisa la ficha original
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                      Comprueba abstract o texto completo OA, limitaciones y
+                      criterios metodológicos.
+                    </p>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -944,6 +1001,7 @@ export function PhysioSearchWorkbench({
 
       {/* Drawer de Ficha Clínica Detallada (Fase 3) */}
       <StudyDetailDrawer
+        key={detailStudy?.id ?? 'empty'}
         searchId={result?.searchId}
         study={detailStudy}
         open={detailStudy !== null}

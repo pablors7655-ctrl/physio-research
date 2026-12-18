@@ -32,6 +32,7 @@ export function ExportSessionBar({
   synthesis,
 }: ExportSessionBarProps) {
   const [copiedMode, setCopiedMode] = useState<'text' | 'md' | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const exportData = {
     searchResult,
@@ -43,9 +44,14 @@ export function ExportSessionBar({
       mode === 'md'
         ? formatSessionAsMarkdown(exportData)
         : formatSessionAsClinicalText(exportData);
-    await navigator.clipboard.writeText(content);
-    setCopiedMode(mode);
-    setTimeout(() => setCopiedMode(null), 2000);
+    try {
+      setCopyError(null);
+      await navigator.clipboard.writeText(content);
+      setCopiedMode(mode);
+      setTimeout(() => setCopiedMode(null), 2000);
+    } catch {
+      setCopyError('No se pudo copiar al portapapeles; usa la descarga (.md / .txt).');
+    }
   };
 
   const slug = searchResult.strategy.originalQuestion
@@ -59,7 +65,10 @@ export function ExportSessionBar({
   const baseName = `physioresearch-${slug || 'consulta'}`;
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div
+      aria-label="Opciones de exportación documental"
+      className="flex flex-wrap items-center gap-1.5"
+    >
       <Button
         type="button"
         variant="outline"
@@ -94,6 +103,7 @@ export function ExportSessionBar({
         type="button"
         variant="ghost"
         size="xs"
+        aria-label="Descargar sesión en formato Markdown"
         onClick={() =>
           downloadFile(
             formatSessionAsMarkdown(exportData),
@@ -111,6 +121,7 @@ export function ExportSessionBar({
         type="button"
         variant="ghost"
         size="xs"
+        aria-label="Descargar sesión en texto plano"
         onClick={() =>
           downloadFile(
             formatSessionAsClinicalText(exportData),
@@ -123,6 +134,12 @@ export function ExportSessionBar({
         <FileText className="size-3" />
         .txt
       </Button>
+
+      {copyError && (
+        <span role="status" className="text-[11px] text-amber-800">
+          {copyError}
+        </span>
+      )}
     </div>
   );
 }

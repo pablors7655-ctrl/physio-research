@@ -41,6 +41,31 @@ export function SearchFiltersBar({
   disabled = false,
 }: SearchFiltersBarProps) {
   const [yearPreset, setYearPreset] = useState<YearPreset>('any');
+  const [customFromDraft, setCustomFromDraft] = useState<string>(
+    filters.yearFrom ? String(filters.yearFrom) : ''
+  );
+  const [customToDraft, setCustomToDraft] = useState<string>(
+    filters.yearTo ? String(filters.yearTo) : ''
+  );
+
+  const commitCustomYears = (fromText: string, toText: string) => {
+    const parseValidYear = (raw: string): number | undefined => {
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      if (!/^\d{4}$/.test(trimmed)) return undefined;
+      const num = Number(trimmed);
+      return num >= 1950 && num <= 2100 ? num : undefined;
+    };
+
+    const nextFrom = parseValidYear(fromText);
+    const nextTo = parseValidYear(toText);
+    if (
+      nextFrom !== filters.yearFrom ||
+      nextTo !== filters.yearTo
+    ) {
+      onChange({ ...filters, yearFrom: nextFrom, yearTo: nextTo });
+    }
+  };
 
   const toggleStudyType = (type: StudyTypeFilter) => {
     const exists = filters.studyTypes.includes(type);
@@ -76,11 +101,15 @@ export function SearchFiltersBar({
       return;
     }
     if (value === 'custom') {
+      const fromYear = filters.yearFrom ?? currentYear - 5;
+      const toYear = filters.yearTo ?? currentYear;
       setYearPreset('custom');
+      setCustomFromDraft(String(fromYear));
+      setCustomToDraft(String(toYear));
       onChange({
         ...filters,
-        yearFrom: filters.yearFrom ?? currentYear - 5,
-        yearTo: filters.yearTo ?? currentYear,
+        yearFrom: fromYear,
+        yearTo: toYear,
       });
     }
   };
@@ -93,6 +122,8 @@ export function SearchFiltersBar({
 
   const resetFilters = () => {
     setYearPreset('any');
+    setCustomFromDraft('');
+    setCustomToDraft('');
     onChange({
       studyTypes: [],
       yearFrom: undefined,
@@ -179,11 +210,15 @@ export function SearchFiltersBar({
                 min={1950}
                 max={2100}
                 disabled={disabled}
-                value={filters.yearFrom ?? ''}
+                value={customFromDraft}
                 onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : undefined;
-                  onChange({ ...filters, yearFrom: val });
+                  const val = e.target.value;
+                  setCustomFromDraft(val);
+                  if (val === '' || /^\d{4}$/.test(val)) {
+                    commitCustomYears(val, customToDraft);
+                  }
                 }}
+                onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
                 className="h-8 w-20 text-xs"
               />
               <span className="text-xs text-slate-400">—</span>
@@ -194,11 +229,15 @@ export function SearchFiltersBar({
                 min={1950}
                 max={2100}
                 disabled={disabled}
-                value={filters.yearTo ?? ''}
+                value={customToDraft}
                 onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : undefined;
-                  onChange({ ...filters, yearTo: val });
+                  const val = e.target.value;
+                  setCustomToDraft(val);
+                  if (val === '' || /^\d{4}$/.test(val)) {
+                    commitCustomYears(customFromDraft, val);
+                  }
                 }}
+                onBlur={() => commitCustomYears(customFromDraft, customToDraft)}
                 className="h-8 w-20 text-xs"
               />
             </div>
