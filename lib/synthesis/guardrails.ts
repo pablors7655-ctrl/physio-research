@@ -122,7 +122,10 @@ function normalizePreservingCase(input: string): string {
   return input
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[−–—]/g, ' ');
+    .replace(/[’‘]/g, "'")
+    .replace(/\u2212/g, '-')
+    .replace(/(^|[=:\s(])[–—](?=\d)/g, '$1-')
+    .replace(/[–—]/g, ' ');
 }
 
 function stripCitationBracketsPreservingText(input: string): string {
@@ -177,7 +180,7 @@ function corpusContainsNumber(corpus: string, numStr: string): boolean {
 }
 
 const MCID_CONCEPT_REGEX =
-  /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minimamente importante/i;
+  /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minima(?:mente)?(?: clinicamente)? importante/i;
 
 function corpusContainsMcidNearNumber(
   studyCorpus: string,
@@ -189,7 +192,7 @@ function corpusContainsMcidNearNumber(
   const numRegex = new RegExp(`(?<![\\d.])${escaped}(?!\\d)`);
 
   for (const m of studyCorpus.matchAll(
-    /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minimamente importante/gi
+    /\b(?:mcid|mid|mdc(?:9[05])?)\b|minimal(?:ly)? clinically important|clinically important difference|minimal important (?:difference|change)|minimal detectable change|diferencia minima(?:mente)?(?: clinicamente)? importante/gi
   )) {
     const idx = m.index ?? 0;
     const windowStart = Math.max(0, idx - 120);
@@ -265,57 +268,115 @@ const CLINICAL_SCALE_SPECS: Array<{
   { label: 'KOOS', claimPattern: /\bkoos\b/i, corpusPattern: /\bkoos\b/i },
   { label: 'LEFS', claimPattern: /\blefs\b/i, corpusPattern: /\blefs\b/i },
   { label: 'Constant-Murley', claimPattern: /\bconstant[- ]murley\b/i, corpusPattern: /\bconstant[- ]murley\b|\bcms\b/i },
+  { label: 'FIQ', claimPattern: /\bfiq\b/i, corpusPattern: /\bfiq\b|fibromyalgia impact questionnaire/i },
+  { label: '6MWT', claimPattern: /\b6mwt\b/i, corpusPattern: /\b6mwt\b|6[- ]min(?:ute)? walk/i },
+  { label: 'TUG', claimPattern: /\btug\b/i, corpusPattern: /\btug\b|timed up and go/i },
+  { label: 'FABQ', claimPattern: /\bfabq\b/i, corpusPattern: /\bfabq\b|fear[- ]avoidance beliefs/i },
+  { label: 'TSK', claimPattern: /\btsk\b/i, corpusPattern: /\btsk\b|tampa scale/i },
+  { label: 'GROC', claimPattern: /\bgroc\b/i, corpusPattern: /\bgroc\b|global rating of change/i },
+  { label: 'PPT', claimPattern: /\bppt\b/i, corpusPattern: /\bppt\b|pressure pain threshold/i },
+  { label: 'SF-36', claimPattern: /\bsf-?36\b/i, corpusPattern: /\bsf-?36\b|short form[- ]36/i },
+  { label: 'EQ-5D', claimPattern: /\beq-?5d\b/i, corpusPattern: /\beq-?5d\b|euroqol/i },
 ];
+
+const NUMBER_WORD_MAP: Record<string, string[]> = {
+  '2': ['two'],
+  '3': ['three'],
+  '4': ['four'],
+  '6': ['six'],
+  '8': ['eight'],
+  '10': ['ten'],
+  '12': ['twelve'],
+  '24': ['twenty-four', 'twenty four'],
+};
+
+function buildFollowUpCorpusPattern(numStr: string, unitRaw: string): RegExp {
+  const normNum = normalizeNumberToken(numStr);
+  const numAlternatives = [normNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')];
+  const wordEquivs = NUMBER_WORD_MAP[normNum] ?? [];
+  for (const w of wordEquivs) {
+    numAlternatives.push(w);
+  }
+
+  if (/^semana|^week/.test(unitRaw)) {
+    const unitGroup = '(?:weeks?|wks?|semanas?)';
+    const base = `(?<![\\d.])(?:${numAlternatives.join('|')})\\s*-?\\s*${unitGroup}\\b`;
+    if (normNum === '24' || normNum === '26') {
+      return new RegExp(`${base}|(?<![\\d.])(?:6|six)\\s*-?\\s*(?:months?|mo|mes(?:es)?)\\b`, 'i');
+    }
+    return new RegExp(base, 'i');
+  }
+
+  if (/^mes|^month/.test(unitRaw)) {
+    const unitGroup = '(?:months?|mos?|mes(?:es)?)';
+    const base = `(?<![\\d.])(?:${numAlternatives.join('|')})\\s*-?\\s*${unitGroup}\\b`;
+    if (normNum === '12') {
+      return new RegExp(`${base}|(?<![\\d.])(?:1|one)\\s*-?\\s*(?:years?|yr|anos?)\\b`, 'i');
+    }
+    if (normNum === '24') {
+      return new RegExp(`${base}|(?<![\\d.])(?:2|two)\\s*-?\\s*(?:years?|yr|anos?)\\b`, 'i');
+    }
+    return new RegExp(base, 'i');
+  }
+
+  const unitGroup = '(?:years?|yrs?|anos?)';
+  return new RegExp(
+    `(?<![\\d.])(?:${numAlternatives.join('|')})\\s*-?\\s*${unitGroup}\\b`,
+    'i'
+  );
+}
 
 function checkStatisticalContextCorrespondence(
   cleanText: string,
-  studyCorpora: string[]
+  studyCorpora: string[],
+  options: { checkScalesAndFollowUp: boolean; checkSampleSize: boolean }
 ): string[] {
   const norm = normalizeForMatch(cleanText);
   const reasons: string[] = [];
 
-  // 1. Escalas clínicas nombradas junto a un enunciado estadístico positivo
-  const isNegatedScaleMention =
-    /\b(?:no|sin|falta(?:n)?|carece(?:n)?)\s+(?:detalla|reporta|especifica|incluye|compara|aporta)/i.test(
-      norm
-    );
-  if (!isNegatedScaleMention) {
-    for (const scale of CLINICAL_SCALE_SPECS) {
-      if (scale.claimPattern.test(norm)) {
-        const anyStudyHasScale = studyCorpora.some((c) => scale.corpusPattern.test(c));
-        if (!anyStudyHasScale) {
-          reasons.push(`escala ${scale.label} no presente en los estudios citados`);
+  if (options.checkScalesAndFollowUp) {
+    // 1. Escalas clínicas nombradas junto a un enunciado estadístico positivo
+    const isNegatedScaleMention =
+      /\b(?:no|sin|falta(?:n)?|carece(?:n)?)\s+(?:se\s+)?(?:detalla|reporta|especifica|incluye|compara|aporta|evalua|mide|muestra|dispone)/i.test(
+        norm
+      ) ||
+      /\b(?:sin|faltan|carecen\s+de)\s+(?:datos|resultados|umbrales?|registros?)\s+(?:de|en|para)\b/i.test(
+        norm
+      );
+    if (!isNegatedScaleMention) {
+      for (const scale of CLINICAL_SCALE_SPECS) {
+        if (scale.claimPattern.test(norm)) {
+          const anyStudyHasScale = studyCorpora.some((c) => scale.corpusPattern.test(c));
+          if (!anyStudyHasScale) {
+            reasons.push(`escala ${scale.label} no presente en los estudios citados`);
+          }
         }
+      }
+    }
+
+    // 2. Seguimiento temporal numérico explícito unido a resultado (p. ej. "a las 52 semanas", "durante 24 semanas")
+    const followUpRegex =
+      /\b(?:a\s+l[ao]s|at|after|tras|durante|during|follow-?up\s+(?:at|of)|seguimiento\s+(?:a|de))\s+(\d+(?:[.,]\d+)?)\s*(semanas?|weeks?|mes(?:es)?|months?|anos?|years?)\b/gi;
+    for (const m of norm.matchAll(followUpRegex)) {
+      const num = m[1];
+      const unitRaw = m[2];
+      const corpusMatch = buildFollowUpCorpusPattern(num, unitRaw);
+      if (!studyCorpora.some((c) => corpusMatch.test(c))) {
+        reasons.push(`seguimiento ${num} ${unitRaw} no verificado en los estudios citados`);
       }
     }
   }
 
-  // 2. Seguimiento temporal numérico explícito unido a resultado (p. ej. "a las 52 semanas")
-  const followUpRegex =
-    /\b(?:a\s+l[ao]s|at|after|tras|follow-?up\s+(?:at|of)|seguimiento\s+(?:a|de))\s+(\d+(?:[.,]\d+)?)\s*(semanas?|weeks?|mes(?:es)?|months?|anos?|years?)\b/gi;
-  for (const m of norm.matchAll(followUpRegex)) {
-    const num = m[1];
-    const unitRaw = m[2];
-    const unitPattern = /^semana|^week/.test(unitRaw)
-      ? '(?:weeks?|wk|semanas?)'
-      : /^mes|^month/.test(unitRaw)
-        ? '(?:months?|mo|mes(?:es)?)'
-        : '(?:years?|yr|anos?)';
-    const escaped = normalizeNumberToken(num).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const corpusMatch = new RegExp(`(?<![\\d.])${escaped}\\s*-?\\s*${unitPattern}\\b`, 'i');
-    if (!studyCorpora.some((c) => corpusMatch.test(c))) {
-      reasons.push(`seguimiento ${num} ${unitRaw} no verificado en los estudios citados`);
-    }
-  }
-
-  // 3. Tamaño muestral explícito (n = X / X pacientes)
-  const sampleRegex =
-    /\bn\s*=\s*(\d+)\b|\b(\d+)\s+(?:pacientes|participantes|sujetos|patients|participants|subjects)\b/gi;
-  for (const m of norm.matchAll(sampleRegex)) {
-    const num = m[1] ?? m[2];
-    if (!num) continue;
-    if (!studyCorpora.some((c) => corpusContainsNumber(c, num))) {
-      reasons.push(`tamaño muestral (${num}) no verificado en los estudios citados`);
+  if (options.checkSampleSize) {
+    // 3. Tamaño muestral explícito (n = X / X pacientes)
+    const sampleRegex =
+      /\bn\s*=\s*(\d+)\b|\b(\d+)\s+(?:pacientes|participantes|sujetos|patients|participants|subjects)\b/gi;
+    for (const m of norm.matchAll(sampleRegex)) {
+      const num = m[1] ?? m[2];
+      if (!num) continue;
+      if (!studyCorpora.some((c) => corpusContainsNumber(c, num))) {
+        reasons.push(`tamaño muestral (${num}) no verificado en los estudios citados`);
+      }
     }
   }
 
@@ -385,9 +446,9 @@ export function auditStatisticalGrounding(
     }
   }
 
-  // 2. Intervalos de confianza: 95% CI / IC 95% / 90% CI con límites numéricos (mismo estudio)
+  // 2. Intervalos de confianza: 95% CI / IC 95% / IC del 95% / 95% confidence interval
   for (const m of normClaim.matchAll(
-    /(?:\d{2}%\s*(?:ci|ic)|(?:ci|ic)\s*\d{2}%)\s*[:[(]?\s*(-?\d+(?:[.,]\d+)?)\s*(?:a|to|-|,|;)\s*(-?\d+(?:[.,]\d+)?)/g
+    /(?:\d{2}%\s*(?:ci|ic|confidence\s+interval)|(?:ci|ic|intervalo\s+de\s+confianza)\s*(?:del\s+)?\d{2}%)\s*[:[(\s]*(-?\d+(?:[.,]\d+)?)\s*(?:a|to|-|,|;)\s*(-?\d+(?:[.,]\d+)?)/g
   )) {
     hasAnyStatisticalClaim = true;
     const low = m[1];
@@ -402,13 +463,16 @@ export function auditStatisticalGrounding(
     }
   }
 
-  // 3. Tamaños del efecto con valor numérico: MD, WMD, SMD, RR, OR, HR, RD, Cohen's d
+  // 3. Tamaños del efecto con valor numérico: MD, WMD, SMD, RR, OR, HR, RD, Risk difference, Cohen's d, Hedges' g
   const effectRegex =
-    /\b(?:(SMD|WMD|MD|RR|OR|HR|RD)\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?)|(smd|wmd|md|rr|or|hr|rd|cohen'?s?\s*d)\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)|cohen'?s?\s*d\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?))\b/g;
+    /\b(?:(SMD|WMD|MD|RR|OR|HR|RD)\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?)|(smd|wmd|md|rr|or|hr|rd)\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)|(risk\s+difference|diferencia\s+de\s+riesgos|d\s+de\s+cohen|cohen'?s?\s*d|hedges'?\s*g|g\s+de\s+hedges)\s*(?:=|de|of|:)?\s*(-?\d+(?:[.,]\d+)?))\b/gi;
   for (const m of caseNormalized.matchAll(effectRegex)) {
-    const label = m[1] ?? m[3] ?? "Cohen's d";
-    const num = m[2] ?? m[4] ?? m[5];
+    const rawMatched = m[0];
+    const label = m[1] ?? m[3] ?? m[5];
+    const num = m[2] ?? m[4] ?? m[6];
     if (!label || !num) continue;
+    // Evitar falso positivo con minúsculas sin '=' / ':' en siglas cortas (p. ej. "or 4 weeks")
+    if (m[1] && m[1] !== m[1].toUpperCase()) continue;
     hasAnyStatisticalClaim = true;
     const groundedInStudy = studyCorpora.some(
       (c) =>
@@ -417,7 +481,7 @@ export function auditStatisticalGrounding(
     if (!groundedInStudy) {
       const token = `${label} ${num}`.trim();
       ungroundedTokens.push(token);
-      matchedUngroundedSpans.push({ token, rawMatch: m[0], kind: 'stat' });
+      matchedUngroundedSpans.push({ token, rawMatch: rawMatched, kind: 'stat' });
     }
   }
 
@@ -426,7 +490,7 @@ export function auditStatisticalGrounding(
   const seenMcidNums = new Set<string>();
 
   const forwardMcidRegex =
-    /\b(?:mcid|mid|mdc(?:9[05])?|diferencia minimamente importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change)|minimal detectable change)\b[^.;\n]{0,75}?\b(\d+(?:[.,]\d+)?)\b(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min)?))?/gi;
+    /\b(?:mcid|mid|mdc(?:9[05])?|diferencia minima(?:mente)?(?: clinicamente)? importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change)|minimal detectable change)\b[^.;\n]{0,75}?\b(\d+(?:[.,]\d+)?)\b(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|fiq|mets?(?:-min)?))?/gi;
   for (const m of normClaim.matchAll(forwardMcidRegex)) {
     const num = m[1];
     if (!num || isLikelyYearOrPercentCiArtifact(num, m[0])) continue;
@@ -444,7 +508,7 @@ export function auditStatisticalGrounding(
   }
 
   const backwardMcidRegex =
-    /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia minimamente importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change))\b/gi;
+    /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|fiq|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia minima(?:mente)?(?: clinicamente)? importante|minimal(?:ly)? clinically important difference|minimal important (?:difference|change))\b/gi;
   for (const m of normClaim.matchAll(backwardMcidRegex)) {
     const num = m[1];
     if (!num || isLikelyYearOrPercentCiArtifact(num, m[0])) continue;
@@ -484,9 +548,17 @@ export function auditStatisticalGrounding(
   }
 
   // 5. Correspondencia contextual (escala, unidad/seguimiento, tamaño muestral)
-  const contextMismatchReasons = hasAnyStatisticalClaim
-    ? checkStatisticalContextCorrespondence(rawWithoutCitations, studyCorpora)
-    : [];
+  const hasExplicitSampleMention =
+    /\bn\s*=\s*\d+\b|\b\d+\s+(?:pacientes|participantes|sujetos|patients|participants|subjects)\b/i.test(
+      normClaim
+    );
+  const contextMismatchReasons =
+    hasAnyStatisticalClaim || hasExplicitSampleMention
+      ? checkStatisticalContextCorrespondence(rawWithoutCitations, studyCorpora, {
+          checkScalesAndFollowUp: hasAnyStatisticalClaim,
+          checkSampleSize: hasAnyStatisticalClaim || hasExplicitSampleMention,
+        })
+      : [];
   for (const reason of contextMismatchReasons) {
     ungroundedTokens.push(reason);
   }
@@ -806,7 +878,7 @@ function neutralizeUngroundedNarrativeSentence(
     if (mcidNumbers.size > 0) {
       // 1. Neutralizar paréntesis explicativos que fijan un umbral numérico MCID/MID/MDC no verificado
       updated = updated.replace(
-        /\([^()]*\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante|minimal(?:ly)?\s+clinically\s+important)\b[^()]*\)/gi,
+        /\([^()]*\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nima(?:mente)?(?:\s+cl[ií]nicamente)?\s+importante|minimal(?:ly)?\s+clinically\s+important)\b[^()]*\)/gi,
         (parenMatch) => {
           const parenNorm = normalizeForMatch(parenMatch);
           const containsUnverifiedNum = Array.from(mcidNumbers).some((n) =>
@@ -820,7 +892,7 @@ function neutralizeUngroundedNarrativeSentence(
 
       // 2. Neutralizar menciones lineales forward (MCID/MID/MDC ... N puntos/mm/VAS)
       updated = updated.replace(
-        /\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante)\b[^.;\n()]{0,75}?\b(\d+(?:[.,]\d+)?)(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min)?))?/gi,
+        /\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nima(?:mente)?(?:\s+cl[ií]nicamente)?\s+importante)\b[^.;\n()]{0,75}?\b(\d+(?:[.,]\d+)?)(?:\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|fiq|mets?(?:-min)?))?/gi,
         (fullMatch, numStr: string) => {
           if (!mcidNumbers.has(normalizeNumberToken(numStr))) return fullMatch;
           changed = true;
@@ -830,7 +902,7 @@ function neutralizeUngroundedNarrativeSentence(
 
       // 3. Neutralizar menciones lineales backward (N puntos ... alcanzan MCID/MID)
       updated = updated.replace(
-        /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n()\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nimamente\s+importante)\b/gi,
+        /\b(\d+(?:[.,]\d+)?)\s*(?:%|puntos?|points?|mm|cm|vas|eva|ndi|odi|spadi|visa-p|visa-a|rmdq|dash|prtee|fiq|mets?(?:-min(?:\/[a-z]+)?)?|unidades?)[^.;\n()\d]{0,45}?\b(?:mcid|mid|mdc(?:9[05])?|diferencia\s+m[ií]nima(?:mente)?(?:\s+cl[ií]nicamente)?\s+importante)\b/gi,
         (fullMatch, numStr: string) => {
           if (!mcidNumbers.has(normalizeNumberToken(numStr))) return fullMatch;
           changed = true;
@@ -859,6 +931,7 @@ function neutralizeUngroundedNarrativeSentence(
     const escapedRaw = span.rawMatch
       .trim()
       .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/'/g, "['’‘]")
       .replace(/-/g, '[-−–—]')
       .replace(/\s+/g, '\\s+');
     if (!escapedRaw) continue;
@@ -873,6 +946,13 @@ function neutralizeUngroundedNarrativeSentence(
   }
 
   if (changed) {
+    const contextNotes = audit.contextMismatchReasons ?? [];
+    if (contextNotes.length > 0) {
+      return {
+        text: `${updated.trimEnd()} [Nota de auditoría estadística: ${contextNotes.join('; ')}] `,
+        actionTaken: 'neutralized_quantitative_value',
+      };
+    }
     return { text: updated, actionTaken: 'neutralized_quantitative_value' };
   }
 
@@ -1174,9 +1254,9 @@ export function validateAndSanitizeSynthesis(
     const sanitizedExplanation = sanitizeBlock(claim.explanation);
     let sanitizedConfidence = sanitizeBlock(claim.confidence_or_uncertainty);
 
-    // Control estadístico y MCID
+    // Control estadístico y MCID (incluyendo claim_text, explanation y confidence_or_uncertainty)
     const statsAudit = auditStatisticalGrounding(
-      `${sanitizedClaimText} ${sanitizedExplanation}`,
+      `${sanitizedClaimText} ${sanitizedExplanation} ${sanitizedConfidence}`,
       citedStudies
     );
     if (!statsAudit.isGrounded) {

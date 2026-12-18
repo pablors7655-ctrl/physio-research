@@ -142,21 +142,58 @@ export type StudyDesignCategory =
   | 'preprint'
   | 'unknown';
 
+export type CriticalAppraisalJudgment =
+  | 'not_assessed'
+  | 'low'
+  | 'some_concerns'
+  | 'high'
+  | 'moderate'
+  | 'serious'
+  | 'critical'
+  | 'unclear';
+
+export type CriticalAppraisalHumanReviewStatus =
+  | 'pending_human_review'
+  | 'in_review'
+  | 'human_verified';
+
+export type CriticalAppraisalEvidenceSource =
+  | 'none'
+  | 'metadata_only'
+  | 'abstract_only'
+  | 'full_text_open';
+
 export interface CriticalAppraisalDomainSlot {
   id: string;
   name: string;
-  judgment: 'not_assessed';
+  judgment: CriticalAppraisalJudgment;
   rationale: string | null;
+  evidenceSource?: CriticalAppraisalEvidenceSource;
+  sourceCue?: string | null;
+  sourceSection?: string | null;
+  uncertaintyNote?: string | null;
+  humanReviewStatus?: CriticalAppraisalHumanReviewStatus;
 }
 
 export interface CriticalAppraisalFrameworkSlot {
   framework: 'RoB 2' | 'ROBINS-I' | 'AMSTAR 2' | 'GRADE';
   targetDesignDescription: string;
-  status: 'not_assessed' | 'requires_full_text';
+  status: 'not_assessed' | 'requires_full_text' | 'human_reviewed';
   applicableToDesign: boolean;
-  overallRating: null;
+  overallRating:
+    | null
+    | 'low'
+    | 'some_concerns'
+    | 'high'
+    | 'moderate'
+    | 'serious'
+    | 'critical'
+    | 'very_low';
   domains: CriticalAppraisalDomainSlot[];
   note: string;
+  humanReviewStatus?: CriticalAppraisalHumanReviewStatus;
+  evidenceSource?: CriticalAppraisalEvidenceSource;
+  uncertaintyNote?: string;
 }
 
 export interface StudyEvaluation {

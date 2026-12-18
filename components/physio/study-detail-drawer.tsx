@@ -17,6 +17,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import {
+  buildAssistedCriticalAppraisalScaffold,
+} from '@/lib/evaluation';
+import {
   extractClinicalSheet,
   NOT_SPECIFIED_LABEL,
 } from '@/lib/retrieval/clinical-sheet';
@@ -110,8 +113,37 @@ function SheetFieldBlock({
   );
 }
 
+function getEvidenceSourceLabel(
+  source?: CriticalAppraisalFrameworkSlot['evidenceSource']
+): string {
+  switch (source) {
+    case 'full_text_open':
+      return 'Fuente: texto completo abierto';
+    case 'abstract_only':
+      return 'Fuente: solo abstract';
+    case 'metadata_only':
+      return 'Fuente: solo metadatos';
+    default:
+      return 'Fuente: sin contenido analizado';
+  }
+}
+
+function getHumanReviewStatusLabel(
+  status?: CriticalAppraisalFrameworkSlot['humanReviewStatus']
+): string {
+  switch (status) {
+    case 'human_verified':
+      return 'Verificado por clínico';
+    case 'in_review':
+      return 'En revisión humana';
+    default:
+      return 'Pendiente de revisión humana';
+  }
+}
+
 function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
   const [domainsOpen, setDomainsOpen] = useState(slot.applicableToDesign);
+  const cuesDetectedCount = slot.domains.filter((d) => Boolean(d.sourceCue)).length;
 
   return (
     <div
@@ -134,19 +166,32 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
         <Badge
           variant="outline"
           className={
-            slot.applicableToDesign
-              ? 'border-amber-300 bg-amber-50 text-amber-900 text-[10px]'
-              : 'border-slate-200 bg-white text-slate-600 text-[10px]'
+            slot.humanReviewStatus === 'human_verified'
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900 text-[10px]'
+              : slot.applicableToDesign
+                ? 'border-amber-300 bg-amber-50 text-amber-900 text-[10px]'
+                : 'border-slate-200 bg-white text-slate-600 text-[10px]'
           }
         >
           {slot.applicableToDesign
-            ? 'Requiere revisión completa · Sin evaluar'
+            ? `${getHumanReviewStatusLabel(slot.humanReviewStatus)} · Sin juicio definitivo`
             : 'No aplicable · Sin evaluar'}
         </Badge>
       </div>
 
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
+        <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+          {getEvidenceSourceLabel(slot.evidenceSource)}
+        </span>
+        {slot.applicableToDesign && (
+          <span className="rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200">
+            Indicios asistidos: {cuesDetectedCount}/{slot.domains.length}
+          </span>
+        )}
+      </div>
+
       <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-        {slot.note}
+        {slot.uncertaintyNote ?? slot.note}
       </p>
 
       <Collapsible open={domainsOpen} onOpenChange={setDomainsOpen}>
@@ -173,19 +218,37 @@ function FrameworkCard({ slot }: { slot: CriticalAppraisalFrameworkSlot }) {
           )}
         </CollapsibleTrigger>
 
-        <CollapsibleContent className="mt-2 flex flex-col gap-1">
+        <CollapsibleContent className="mt-2 flex flex-col gap-1.5">
           {slot.domains.map((domain) => (
             <div
               key={domain.id}
-              className="flex items-center justify-between gap-2 rounded border border-slate-200/70 bg-white px-2.5 py-1 text-[11px]"
+              className="flex flex-col gap-1 rounded border border-slate-200/70 bg-white px-2.5 py-1.5 text-[11px]"
             >
-              <span className="text-slate-700">
-                <strong className="font-mono text-slate-900">{domain.id}:</strong>{' '}
-                {domain.name}
-              </span>
-              <span className="shrink-0 font-mono text-[10px] text-slate-400">
-                Sin evaluar
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-700">
+                  <strong className="font-mono text-slate-900">{domain.id}:</strong>{' '}
+                  {domain.name}
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-amber-700">
+                  {domain.judgment === 'not_assessed'
+                    ? 'Sin evaluar (pendiente)'
+                    : domain.judgment}
+                </span>
+              </div>
+              {domain.sourceCue && (
+                <p className="border-l-2 border-teal-300 pl-2 text-[10px] leading-snug text-slate-600">
+                  <span className="font-semibold text-slate-700">
+                    Indicio literal
+                    {domain.sourceSection ? ` (${domain.sourceSection})` : ''}:{' '}
+                  </span>
+                  &ldquo;{domain.sourceCue}&rdquo;
+                </p>
+              )}
+              {(domain.rationale || domain.uncertaintyNote) && (
+                <p className="text-[10px] leading-snug text-slate-500">
+                  {domain.rationale ?? domain.uncertaintyNote}
+                </p>
+              )}
             </div>
           ))}
         </CollapsibleContent>
@@ -274,11 +337,15 @@ export function StudyDetailDrawer({
     }
   };
 
+  const assistedAppraisal = buildAssistedCriticalAppraisalScaffold(
+    studyWithProvenance,
+    fullTextSections
+  );
   const frameworks: CriticalAppraisalFrameworkSlot[] = [
-    study.evaluation.criticalAppraisal.rob2,
-    study.evaluation.criticalAppraisal.robinsI,
-    study.evaluation.criticalAppraisal.amstar2,
-    study.evaluation.criticalAppraisal.grade,
+    assistedAppraisal.rob2,
+    assistedAppraisal.robinsI,
+    assistedAppraisal.amstar2,
+    assistedAppraisal.grade,
   ];
 
   return (
