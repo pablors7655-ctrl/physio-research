@@ -39,27 +39,27 @@ function getRelationshipBadge(rel: EvidenceRelationship) {
     case 'direct_support':
       return {
         label: 'Respaldo directo',
-        className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+        className: 'rounded border-emerald-200 bg-emerald-50/50 text-emerald-800',
       };
     case 'partial_support':
       return {
         label: 'Respaldo parcial',
-        className: 'border-sky-200 bg-sky-50 text-sky-800',
+        className: 'rounded border-slate-200 bg-slate-50 text-slate-700',
       };
     case 'contradictory':
       return {
         label: 'Contradictorio',
-        className: 'border-rose-200 bg-rose-50 text-rose-800',
+        className: 'rounded border-rose-200 bg-rose-50/50 text-rose-800',
       };
     case 'indirect_evidence':
       return {
         label: 'Evidencia indirecta',
-        className: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+        className: 'rounded border-slate-200 bg-white text-slate-600',
       };
     case 'insufficient_evidence':
       return {
         label: 'Evidencia insuficiente',
-        className: 'border-amber-200 bg-amber-50 text-amber-800',
+        className: 'rounded border-amber-200 bg-amber-50/50 text-amber-800',
       };
   }
 }
@@ -88,34 +88,77 @@ export function ClinicalSynthesisPanel({
   const selectedClaim =
     synthesis.claims.find((c) => c.claim_id === selectedClaimId) ?? null;
 
+  const synthesisSections = [
+    {
+      key: 'what_we_know',
+      title: 'Qué sabemos (evidencia reportada)',
+      subtitle:
+        'Hallazgos convergentes respaldados directamente por las citas [N].',
+      content: synthesis.clinical_synthesis.what_we_know,
+      borderClass: 'border-l-emerald-600',
+      icon: <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-emerald-700" />,
+      titleClass: 'text-emerald-900',
+    },
+    {
+      key: 'what_we_do_not_know',
+      title: 'Qué no sabemos (incertidumbre y lagunas)',
+      subtitle:
+        'Vacíos metodológicos, seguimientos cortos o datos no especificados.',
+      content: synthesis.clinical_synthesis.what_we_do_not_know,
+      borderClass: 'border-l-amber-500',
+      icon: <HelpCircle className="mt-0.5 size-3.5 shrink-0 text-amber-700" />,
+      titleClass: 'text-amber-950',
+    },
+    {
+      key: 'contradictory_results',
+      title: 'Resultados contradictorios',
+      subtitle:
+        'Discrepancias entre estudios, comparadores o subgrupos clínicos.',
+      content: synthesis.clinical_synthesis.contradictory_results,
+      borderClass: 'border-l-rose-600',
+      icon: <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-rose-700" />,
+      titleClass: 'text-rose-900',
+    },
+    {
+      key: 'statistical_vs_clinical_relevance',
+      title: 'Significación estadística vs. relevancia clínica',
+      subtitle:
+        'Contraste entre valores p, tamaño del efecto, IC y umbral MCID real.',
+      content: synthesis.clinical_synthesis.statistical_vs_clinical_relevance,
+      borderClass: 'border-l-slate-700',
+      icon: <Scale className="mt-0.5 size-3.5 shrink-0 text-slate-700" />,
+      titleClass: 'text-slate-900',
+    },
+  ];
+
   return (
-    <Card className="border border-teal-200/90 bg-white shadow-sm">
-      <CardHeader className="border-b border-slate-100 bg-teal-50/40 pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <Card className="gap-0 rounded-lg border border-slate-200 bg-white py-0 ring-0">
+      <CardHeader className="border-b border-slate-200 bg-white px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Sparkles className="size-4 text-teal-700" />
-            <CardTitle className="text-base font-semibold text-slate-900">
+            <Sparkles className="size-4 shrink-0 text-[#0F5E59]" />
+            <CardTitle className="text-lg font-semibold tracking-tight text-slate-900">
               Síntesis Clínica Basada en Evidencia
             </CardTitle>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
             <Badge
               variant="outline"
-              className="border-teal-200 bg-white text-teal-800"
+              className="rounded border-slate-200 bg-slate-50 text-slate-700"
             >
               {synthesis.metadata.studiesAnalyzedCount} estudios analizados
             </Badge>
             <Badge
               variant="outline"
-              className="border-sky-200 bg-sky-50 text-sky-800"
+              className="rounded border-slate-200 bg-white text-slate-600"
             >
               {synthesis.metadata.abstractOnlyCount} solo abstract
             </Badge>
             {synthesis.metadata.fullTextCount > 0 && (
               <Badge
                 variant="outline"
-                className="border-emerald-200 bg-emerald-50 text-emerald-800"
+                className="rounded border-emerald-200 bg-emerald-50/50 text-emerald-800"
               >
                 {synthesis.metadata.fullTextCount} texto completo
               </Badge>
@@ -123,7 +166,7 @@ export function ClinicalSynthesisPanel({
             {synthesis.metadata.studiesExcludedMetadataOnlyCount > 0 && (
               <Badge
                 variant="outline"
-                className="border-amber-200 bg-amber-50 text-amber-800"
+                className="rounded border-amber-200 bg-amber-50/50 text-amber-800"
               >
                 {synthesis.metadata.studiesExcludedMetadataOnlyCount} excluidos
                 (solo metadatos)
@@ -133,99 +176,83 @@ export function ClinicalSynthesisPanel({
         </div>
       </CardHeader>
 
-      <CardContent className="flex flex-col gap-5 pt-4">
-        {/* Aviso de alcance e independencia del juicio clínico */}
-        <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/90 px-3 py-2 text-[11px] leading-relaxed text-slate-700">
-          <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-teal-700" />
-          <p>
-            <strong>Síntesis asistida para lectura crítica:</strong> diferencia
-            evidencia reportada, incertidumbre y contraste estadístico según los
-            documentos analizados.{' '}
-            <strong>
-              No sustituye el juicio clínico profesional del fisioterapeuta ni la
-              lectura directa de las fuentes originales.
-            </strong>
-          </p>
+      <CardContent className="flex flex-col gap-5 px-5 py-5">
+        {/* Avisos superiores de alcance e independencia del juicio clínico */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-start gap-2.5 rounded-md border border-slate-200 border-l-2 border-l-[#0F5E59] bg-slate-50/60 px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-700">
+            <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-[#0F5E59]" />
+            <p>
+              <strong className="font-medium text-slate-900">
+                Síntesis asistida para lectura crítica:
+              </strong>{' '}
+              diferencia evidencia reportada, incertidumbre y contraste
+              estadístico según los documentos analizados.{' '}
+              <strong className="font-medium text-slate-900">
+                No sustituye el juicio clínico profesional del fisioterapeuta ni
+                la lectura directa de las fuentes originales.
+              </strong>
+            </p>
+          </div>
+
+          {synthesis.metadata.fullTextCount === 0 && (
+            <div className="rounded-md border border-amber-200/90 border-l-2 border-l-amber-500 bg-amber-50/40 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-950">
+              <strong className="font-medium">
+                Alcance limitado a abstracts:
+              </strong>{' '}
+              ninguno de los estudios analizados en esta síntesis contó con texto
+              completo abierto; verifica muestra, dosificación, efectos e
+              intervalos en los artículos originales antes de aplicar
+              conclusiones.
+            </div>
+          )}
         </div>
 
-        {synthesis.metadata.fullTextCount === 0 && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-950">
-            <strong>Alcance limitado a abstracts:</strong> ninguno de los
-            estudios analizados en esta síntesis contó con texto completo
-            abierto; verifica muestra, dosificación, efectos e intervalos en los
-            artículos originales antes de aplicar conclusiones.
-          </div>
-        )}
+        {/* Bloque 1: 4 paneles rectangulares horizontales apilados */}
+        <div className="flex flex-col divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          {synthesisSections.map((section) => (
+            <section
+              key={section.key}
+              className={`grid grid-cols-1 gap-3 border-l-[3px] px-4 py-4 md:grid-cols-[220px_minmax(0,1fr)] md:gap-6 md:px-5 lg:grid-cols-[250px_minmax(0,1fr)] ${section.borderClass}`}
+            >
+              <div className="flex flex-col gap-1">
+                <h3
+                  className={`flex items-start gap-2 text-[11px] font-semibold uppercase leading-snug tracking-[0.05em] ${section.titleClass}`}
+                >
+                  {section.icon}
+                  <span>{section.title}</span>
+                </h3>
+                <p className="pl-[22px] text-[11px] leading-relaxed text-slate-500">
+                  {section.subtitle}
+                </p>
+              </div>
 
-        {/* Bloque 1: 4 secciones clínicas */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/35 p-3.5">
-            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-900">
-              <CheckCircle2 className="size-3.5 text-emerald-700" />
-              Qué sabemos (evidencia reportada)
-            </h3>
-            <p className="mb-1.5 text-[10px] text-emerald-900/75">
-              Hallazgos convergentes respaldados directamente por las citas [N].
-            </p>
-            <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
-              {synthesis.clinical_synthesis.what_we_know}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-amber-200/80 bg-amber-50/35 p-3.5">
-            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-900">
-              <HelpCircle className="size-3.5 text-amber-700" />
-              Qué no sabemos (incertidumbre y lagunas)
-            </h3>
-            <p className="mb-1.5 text-[10px] text-amber-900/80">
-              Vacíos metodológicos, seguimientos cortos o datos no especificados.
-            </p>
-            <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
-              {synthesis.clinical_synthesis.what_we_do_not_know}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-rose-200/80 bg-rose-50/30 p-3.5">
-            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-rose-900">
-              <AlertCircle className="size-3.5 text-rose-700" />
-              Resultados contradictorios
-            </h3>
-            <p className="mb-1.5 text-[10px] text-rose-900/75">
-              Discrepancias entre estudios, comparadores o subgrupos clínicos.
-            </p>
-            <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
-              {synthesis.clinical_synthesis.contradictory_results}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-3.5">
-            <h3 className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-900">
-              <Scale className="size-3.5 text-indigo-700" />
-              Significación estadística vs. relevancia clínica
-            </h3>
-            <p className="mb-1.5 text-[10px] text-indigo-900/75">
-              Contraste entre valores p, tamaño del efecto, IC y umbral MCID real.
-            </p>
-            <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">
-              {synthesis.clinical_synthesis.statistical_vs_clinical_relevance}
-            </p>
-          </div>
+              <div className="min-w-0">
+                <p className="max-w-[72ch] whitespace-pre-line text-sm leading-[1.68] text-slate-700">
+                  {section.content}
+                </p>
+              </div>
+            </section>
+          ))}
         </div>
 
         {(synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags?.length ??
           0) > 0 && (
-          <div className="rounded-lg border border-amber-200/90 bg-amber-50/60 px-3 py-2 text-[11px] text-amber-900">
+          <div className="rounded-md border border-amber-200/90 border-l-2 border-l-amber-600 bg-amber-50/40 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-950">
             <span className="font-semibold">
               Control de rigor estadístico (bloque narrativo):
             </span>{' '}
             Se neutralizaron{' '}
-            {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
-              .length}{' '}
+            <span className="tabular-nums">
+              {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
+                .length}
+            </span>{' '}
             umbral(es) o cifra(s) estadística(s) no verificables literalmente en
             los estudios citados (
-            {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
-              .map((f) => f.ungroundedTokens.join(', '))
-              .join(' · ')}
+            <span className="font-mono text-[11px]">
+              {synthesis.metadata.guardrailAudit.unverifiedNarrativeStatsFlags!
+                .map((f) => f.ungroundedTokens.join(', '))
+                .join(' · ')}
+            </span>
             ).
           </div>
         )}
@@ -237,14 +264,15 @@ export function ClinicalSynthesisPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-                <FileSearch className="size-4 text-teal-700" />
+                <FileSearch className="size-4 text-[#0F5E59]" />
                 Afirmaciones trazables ({synthesis.claims.length})
               </h3>
               <p className="text-xs text-slate-500">
                 Haz clic en una afirmación o en sus badges{' '}
-                <span className="font-mono font-medium">[1]</span>,{' '}
-                <span className="font-mono font-medium">[2]</span> para resaltar
-                los estudios correspondientes en la lista inferior.
+                <span className="font-mono font-medium text-slate-700">[1]</span>
+                ,{' '}
+                <span className="font-mono font-medium text-slate-700">[2]</span>{' '}
+                para resaltar los estudios correspondientes en la lista inferior.
               </p>
             </div>
 
@@ -254,7 +282,7 @@ export function ClinicalSynthesisPanel({
                 variant="outline"
                 size="xs"
                 onClick={() => onSelectClaim(null)}
-                className="text-xs"
+                className="border-slate-200 text-xs text-slate-700"
               >
                 <X className="size-3" />
                 Quitar resaltado ({selectedClaim.claim_id})
@@ -270,16 +298,16 @@ export function ClinicalSynthesisPanel({
               return (
                 <article
                   key={claim.claim_id}
-                  className={`rounded-xl border p-3.5 text-left transition-all ${
+                  className={`rounded-lg border p-3.5 text-left transition-colors ${
                     isSelected
-                      ? 'border-teal-600 bg-teal-50/40 ring-2 ring-teal-600/20'
-                      : 'border-slate-200/90 bg-slate-50/50 hover:border-teal-300 hover:bg-white'
+                      ? 'border-slate-200 border-l-[3px] border-l-[#0F5E59] bg-slate-50/70 ring-1 ring-[#0F5E59]/20'
+                      : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/40'
                   }`}
                 >
                   {/* Fila superior: badges + citas separadas del botón principal para accesibilidad sin controles anidados */}
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge className="bg-slate-900 text-white font-mono text-[11px]">
+                      <Badge className="rounded bg-slate-900 px-1.5 font-mono text-[11px] text-white">
                         {claim.claim_id}
                       </Badge>
                       <Badge variant="outline" className={relBadge.className}>
@@ -287,7 +315,7 @@ export function ClinicalSynthesisPanel({
                       </Badge>
                       <Badge
                         variant="outline"
-                        className="border-slate-200 bg-white text-slate-700 text-[11px]"
+                        className="rounded border-slate-200 bg-white text-slate-600 text-[11px]"
                       >
                         <BookOpen className="size-3" />
                         {getSourceLocationLabel(claim.source_location)}
@@ -317,7 +345,7 @@ export function ClinicalSynthesisPanel({
                                 : `Ir al estudio ${id}`
                             }
                             onClick={() => onJumpToStudy(id, claim)}
-                            className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-200"
+                            className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50/60 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5E59]/40"
                           >
                             {label}
                           </button>
@@ -344,7 +372,7 @@ export function ClinicalSynthesisPanel({
                                 : `Ir al estudio ${id}`
                             }
                             onClick={() => onJumpToStudy(id, claim)}
-                            className="inline-flex items-center rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-800 transition-colors hover:bg-rose-200"
+                            className="inline-flex items-center rounded border border-rose-200 bg-rose-50/60 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-rose-800 transition-colors hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
                           >
                             {label}
                           </button>
@@ -358,12 +386,12 @@ export function ClinicalSynthesisPanel({
                     type="button"
                     aria-expanded={isSelected}
                     onClick={() => onSelectClaim(isSelected ? null : claim)}
-                    className="w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700/40 rounded"
+                    className="w-full cursor-pointer rounded-xs text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F5E59]/40"
                   >
-                    <p className="text-sm font-medium leading-snug text-slate-900">
+                    <p className="max-w-[76ch] text-sm font-medium leading-snug text-slate-900">
                       {claim.claim_text}
                     </p>
-                    <span className="mt-1 inline-block text-[11px] font-medium text-teal-800">
+                    <span className="mt-1 inline-block text-[11px] font-medium text-[#0F5E59]">
                       {isSelected
                         ? 'Ocultar trazabilidad y quitar resaltado'
                         : 'Ver justificación, incertidumbre y estudios vinculados'}
@@ -372,9 +400,9 @@ export function ClinicalSynthesisPanel({
 
                   {/* Detalle de trazabilidad al seleccionar */}
                   {isSelected && (
-                    <div className="mt-3 flex flex-col gap-2.5 rounded-lg border border-teal-200 bg-white p-3 text-xs">
+                    <div className="mt-3 flex flex-col gap-2.5 rounded-md border border-slate-200 bg-white p-3.5 text-xs leading-relaxed">
                       <div>
-                        <span className="font-semibold text-slate-800">
+                        <span className="font-semibold text-slate-900">
                           Justificación de trazabilidad:{' '}
                         </span>
                         <span className="text-slate-700">
@@ -383,7 +411,7 @@ export function ClinicalSynthesisPanel({
                       </div>
 
                       <div>
-                        <span className="font-semibold text-slate-800">
+                        <span className="font-semibold text-slate-900">
                           Certeza y limitaciones:{' '}
                         </span>
                         <span className="text-slate-600">
@@ -394,7 +422,7 @@ export function ClinicalSynthesisPanel({
                       {claim.source_sections &&
                         claim.source_sections.length > 0 && (
                           <div>
-                            <span className="font-semibold text-slate-800">
+                            <span className="font-semibold text-slate-900">
                               Secciones de texto completo:{' '}
                             </span>
                             <span className="text-slate-700">
@@ -404,8 +432,8 @@ export function ClinicalSynthesisPanel({
                         )}
 
                       {claim.evidence_excerpt && (
-                        <div className="rounded border-l-2 border-teal-400 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
-                          <span className="font-semibold text-slate-700">
+                        <div className="border-l-2 border-[#0F5E59]/50 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600">
+                          <span className="font-semibold text-slate-800">
                             Fragmento verificado:{' '}
                           </span>
                           &ldquo;{claim.evidence_excerpt}&rdquo;
@@ -425,7 +453,7 @@ export function ClinicalSynthesisPanel({
                                   key={`detail-sup-${id}`}
                                   type="button"
                                   onClick={() => onJumpToStudy(id, claim)}
-                                  className="flex items-start gap-2 rounded-md border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-1.5 text-left text-[11px] text-slate-800 hover:bg-emerald-100/60"
+                                  className="flex items-start gap-2 rounded border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-left text-[11px] text-slate-800 transition-colors hover:border-emerald-300 hover:bg-emerald-50/50"
                                 >
                                   <span className="font-mono font-semibold text-emerald-800">
                                     {ref ? `[${ref.citationNumber}]` : id}
@@ -459,7 +487,7 @@ export function ClinicalSynthesisPanel({
                                   key={`detail-con-${id}`}
                                   type="button"
                                   onClick={() => onJumpToStudy(id, claim)}
-                                  className="flex items-start gap-2 rounded-md border border-rose-200/80 bg-rose-50/40 px-2.5 py-1.5 text-left text-[11px] text-slate-800 hover:bg-rose-100/60"
+                                  className="flex items-start gap-2 rounded border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-left text-[11px] text-slate-800 transition-colors hover:border-rose-300 hover:bg-rose-50/50"
                                 >
                                   <span className="font-mono font-semibold text-rose-800">
                                     {ref ? `[${ref.citationNumber}]` : id}
