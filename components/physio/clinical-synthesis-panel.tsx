@@ -147,7 +147,8 @@ export function ClinicalSynthesisPanel({
               variant="outline"
               className="rounded border-slate-200 bg-slate-50 text-slate-700"
             >
-              {synthesis.metadata.studiesAnalyzedCount} estudios analizados
+              Top {synthesis.metadata.studiesAnalyzedCount} elegibles
+              analizados (máx. 15)
             </Badge>
             <Badge
               variant="outline"
@@ -268,11 +269,21 @@ export function ClinicalSynthesisPanel({
                 Afirmaciones trazables ({synthesis.claims.length})
               </h3>
               <p className="text-xs text-slate-500">
-                Haz clic en una afirmación o en sus badges{' '}
-                <span className="font-mono font-medium text-slate-700">[1]</span>
-                ,{' '}
-                <span className="font-mono font-medium text-slate-700">[2]</span>{' '}
-                para resaltar los estudios correspondientes en la lista inferior.
+                La síntesis y la numeración{' '}
+                <span className="font-mono font-medium text-slate-700">
+                  [1]
+                </span>
+                –
+                <span className="font-mono font-medium text-slate-700">
+                  [{synthesis.metadata.studiesAnalyzedCount}]
+                </span>{' '}
+                cubren únicamente los{' '}
+                <strong className="font-medium text-slate-700">
+                  top 15 estudios elegibles por relevancia
+                </strong>{' '}
+                (se excluyen protocolos y registros solo metadatos). Haz clic en
+                una afirmación o en sus badges para resaltar los estudios
+                correspondientes en la lista inferior.
               </p>
             </div>
 

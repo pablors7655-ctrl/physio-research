@@ -216,9 +216,7 @@ export function buildStrategyFromTranslation(
         const rawPubmed = hasBalancedParentheses(translation.pubmed_query.trim())
           ? translation.pubmed_query.trim()
           : fallbackStrategy.pubmedQuery;
-        return hasFilters
-          ? applyFiltersToPubMedQuery(rawPubmed, filters)
-          : rawPubmed;
+        return applyFiltersToPubMedQuery(rawPubmed, filters);
       })();
 
   const europePmcQuery = mustRebuildEurope

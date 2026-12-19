@@ -75,17 +75,26 @@ function extractFirstAuthorSurname(authors: string[]): string {
   return tokens[tokens.length - 1] ?? '';
 }
 
+function buildTitleYearBaseKey(
+  title: string,
+  year: number | null
+): string | null {
+  if (!year) return null;
+  const cleanTitle = normalizeTitleForDedup(title);
+  if (cleanTitle.length < 25) return null;
+  return `${cleanTitle}|${year}`;
+}
+
 function buildTitleYearAuthorKey(
   title: string,
   year: number | null,
   authors: string[]
 ): string | null {
-  if (!year) return null;
-  const cleanTitle = normalizeTitleForDedup(title);
-  if (cleanTitle.length < 25) return null;
+  const baseKey = buildTitleYearBaseKey(title, year);
+  if (!baseKey) return null;
   const surname = extractFirstAuthorSurname(authors);
   if (!surname) return null;
-  return `${cleanTitle}|${year}|${surname}`;
+  return `${baseKey}|${surname}`;
 }
 
 function buildRecordId(
@@ -197,6 +206,8 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
   const pmidIndex = new Map<string, number>();
   const pmcidIndex = new Map<string, number>();
   const titleYearIndex = new Map<string, number>();
+  const titleYearAllIndex = new Map<string, number>();
+  const titleYearAuthorlessIndex = new Map<string, number>();
 
   let matchedByDoi = 0;
   let matchedByPmid = 0;
@@ -210,6 +221,7 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
     const pmid = normalizePmid(rec.pmid);
     const pmcid = normalizePmcid(rec.pmcid);
     const titleKey = buildTitleYearAuthorKey(rec.title, rec.year, rec.authors);
+    const titleYearBaseKey = buildTitleYearBaseKey(rec.title, rec.year);
 
     let matchIdx: number | undefined;
     if (doi && doiIndex.has(doi)) {
@@ -223,6 +235,17 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
       matchedByPmcid++;
     } else if (titleKey && titleYearIndex.has(titleKey)) {
       matchIdx = titleYearIndex.get(titleKey);
+      matchedByTitleYear++;
+    } else if (
+      titleYearBaseKey &&
+      (rec.authors.length === 0
+        ? titleYearAllIndex.has(titleYearBaseKey)
+        : titleYearAuthorlessIndex.has(titleYearBaseKey))
+    ) {
+      matchIdx =
+        rec.authors.length === 0
+          ? titleYearAllIndex.get(titleYearBaseKey)
+          : titleYearAuthorlessIndex.get(titleYearBaseKey);
       matchedByTitleYear++;
     }
 
@@ -238,6 +261,17 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
         updated.authors
       );
       if (updatedTitleKey) titleYearIndex.set(updatedTitleKey, matchIdx);
+      const updatedBaseKey = buildTitleYearBaseKey(updated.title, updated.year);
+      if (updatedBaseKey) {
+        if (!titleYearAllIndex.has(updatedBaseKey)) {
+          titleYearAllIndex.set(updatedBaseKey, matchIdx);
+        }
+        if (updated.authors.length === 0) {
+          titleYearAuthorlessIndex.set(updatedBaseKey, matchIdx);
+        } else if (titleYearAuthorlessIndex.get(updatedBaseKey) === matchIdx) {
+          titleYearAuthorlessIndex.delete(updatedBaseKey);
+        }
+      }
       duplicatesRemoved++;
       continue;
     }
@@ -279,6 +313,17 @@ export function deduplicateRecords(records: RawRetrievedRecord[]): {
     if (pmid) pmidIndex.set(pmid, newIndex);
     if (pmcid) pmcidIndex.set(pmcid, newIndex);
     if (titleKey) titleYearIndex.set(titleKey, newIndex);
+    if (titleYearBaseKey) {
+      if (!titleYearAllIndex.has(titleYearBaseKey)) {
+        titleYearAllIndex.set(titleYearBaseKey, newIndex);
+      }
+      if (
+        entry.authors.length === 0 &&
+        !titleYearAuthorlessIndex.has(titleYearBaseKey)
+      ) {
+        titleYearAuthorlessIndex.set(titleYearBaseKey, newIndex);
+      }
+    }
   }
 
   return {

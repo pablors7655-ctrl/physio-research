@@ -526,11 +526,14 @@ function buildEuropePmcStudyTypeFilter(
   return clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`;
 }
 
+export const PUBMED_NON_RESEARCH_EXCLUSION =
+  'NOT ("Letter"[Publication Type] OR "Comment"[Publication Type] OR "Editorial"[Publication Type] OR "Published Erratum"[Publication Type])';
+
 export function applyPubMedFilters(
   coreQuery: string,
   filters: SearchFilters
 ): string {
-  const parts = [`(${coreQuery})`];
+  const parts = [`(${coreQuery.trim()})`];
   const studyFilter = buildPubMedStudyTypeFilter(filters.studyTypes);
   if (studyFilter) parts.push(studyFilter);
 
@@ -546,7 +549,11 @@ export function applyPubMedFilters(
     parts.push('"free full text"[Filter]');
   }
 
-  return parts.length === 1 ? coreQuery : parts.join(' AND ');
+  const filtered = parts.length === 1 ? parts[0] : parts.join(' AND ');
+  if (filtered.includes(PUBMED_NON_RESEARCH_EXCLUSION)) {
+    return filtered;
+  }
+  return `${filtered} ${PUBMED_NON_RESEARCH_EXCLUSION}`;
 }
 
 export function applyEuropePmcFilters(
@@ -675,7 +682,7 @@ export function buildQueriesFromConcepts(
     filters.openAccessOnly;
 
   return {
-    pubmedQuery: hasFilters ? applyPubMedFilters(pubmedCore, filters) : pubmedCore,
+    pubmedQuery: applyPubMedFilters(pubmedCore, filters),
     europePmcQuery: hasFilters
       ? applyEuropePmcFilters(europeCore, filters)
       : europeCore,
@@ -908,10 +915,9 @@ export function buildControlledRepairStrategy(
     interventions.length > 0 &&
     comparators.length > 0
   ) {
-    const popQuery = buildQueriesFromConcepts([populations[0]], {
-      studyTypes: [],
-      openAccessOnly: false,
-    }).pubmedQuery;
+    const popQuery = buildConceptClausePubMed(
+      sanitizeOverBroadConceptMesh(populations[0]).concept
+    );
     const intOrCompConcepts = [interventions[0], comparators[0]];
     const intOrCompPubMed = intOrCompConcepts
       .map((c) => buildConceptClausePubMed(c))
@@ -932,9 +938,7 @@ export function buildControlledRepairStrategy(
       filters.yearTo !== undefined ||
       filters.openAccessOnly;
 
-    pubmedQuery = hasFilters
-      ? applyPubMedFilters(corePubMed, filters)
-      : corePubMed;
+    pubmedQuery = applyPubMedFilters(corePubMed, filters);
     europePmcQuery = hasFilters
       ? applyEuropePmcFilters(coreEurope, filters)
       : coreEurope;

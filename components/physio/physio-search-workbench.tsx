@@ -78,6 +78,46 @@ const INITIAL_FILTERS: SearchFilters = {
   openAccessOnly: false,
 };
 
+export function SynthesizableStudiesNotice({
+  synthesizableCount,
+  metadataCount,
+}: {
+  synthesizableCount: number;
+  metadataCount: number;
+}) {
+  return (
+    <p className="text-xs text-slate-600">
+      {synthesizableCount > 0 ? (
+        <>
+          Sintetizables:{' '}
+          <strong className="font-semibold tabular-nums text-slate-900">
+            {synthesizableCount > 15
+              ? 'top 15 estudios elegibles por relevancia'
+              : `${synthesizableCount} ${synthesizableCount === 1 ? 'estudio' : 'estudios'} elegibles por relevancia`}
+          </strong>{' '}
+          {synthesizableCount > 15 ? (
+            <>
+              (de{' '}
+              <span className="tabular-nums font-medium text-slate-800">
+                {synthesizableCount}
+              </span>{' '}
+              con abstract; se excluyen protocolos y registros solo metadatos
+              {metadataCount > 0 ? ` [${metadataCount}]` : ''})
+            </>
+          ) : (
+            <>
+              (top 15 máx.; se excluyen protocolos y registros solo metadatos
+              {metadataCount > 0 ? ` [${metadataCount}]` : ''})
+            </>
+          )}
+        </>
+      ) : (
+        'Sin abstracts disponibles para sintetizar.'
+      )}
+    </p>
+  );
+}
+
 export function PhysioSearchWorkbench({
   supabaseConfigured,
   canAccessValidation = true,
@@ -817,22 +857,10 @@ export function PhysioSearchWorkbench({
                 {result.studies.length > 0 && (
                   <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-slate-600">
-                        {synthesizableCount > 0 ? (
-                          <>
-                            Sintetizables:{' '}
-                            <strong className="font-semibold tabular-nums text-slate-900">
-                              {Math.min(synthesizableCount, 15)} estudios
-                            </strong>{' '}
-                            con abstract
-                            {metadataCount > 0
-                              ? ` (${metadataCount} solo metadatos excluidos)`
-                              : ''}
-                          </>
-                        ) : (
-                          'Sin abstracts disponibles para sintetizar.'
-                        )}
-                      </p>
+                      <SynthesizableStudiesNotice
+                        synthesizableCount={synthesizableCount}
+                        metadataCount={metadataCount}
+                      />
 
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
